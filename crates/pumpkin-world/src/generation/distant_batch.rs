@@ -155,6 +155,14 @@ impl Response {
         }
     }
 
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn result(&self) -> &ResultTiles {
         &self.result
     }
