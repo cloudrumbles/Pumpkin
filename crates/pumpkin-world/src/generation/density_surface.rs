@@ -121,28 +121,65 @@ impl<'a> DensitySurfaceSampler<'a> {
     }
 }
 
+/// A supported sampler's identity is derived from the exact server binary,
+/// the seed, dimension bounds, noise-settings selector and sampler ABI.
+/// This conservatively invalidates previews even after unrelated rebuilds.
+/// An identity never authorizes canonical coverage or server-side edits.
+pub fn preview_scope(
+    generator: &super::generator::WorldGenerator,
+    build: [u8; 32],
+) -> Option<super::distant_batch::GeneratorScope> {
+    use sha2::{Digest, Sha256};
+    let generator = supported_noise(generator)?;
+    let mut hash = Sha256::new();
+    hash.update(b"ironore-height-preview-v2");
+    hash.update(build);
+    hash.update(generator.random_config.seed.to_be_bytes());
+    hash.update(generator.dimension.min_y.to_be_bytes());
+    hash.update(generator.dimension.height.to_be_bytes());
+    hash.update(generator.settings.sea_level.to_be_bytes());
+    match &generator.preview_settings_name {
+        Some(name) => {
+            hash.update([1]);
+            hash.update(name.as_bytes());
+        }
+        None => hash.update([0]),
+    }
+    Some(hash.finalize().into())
+}
+
+fn supported_noise(generator: &super::generator::WorldGenerator) -> Option<&VanillaGenerator> {
+    use super::generator::WorldGenerator;
+    let WorldGenerator::Noise(generator) = generator else {
+        return None;
+    };
+    // Currently only a vanilla-height overworld noise generator.
+    (generator.dimension.minecraft_name == "minecraft:overworld"
+        && generator.diffusion.is_none()
+        && generator.dimension.min_y == -64
+        && generator.dimension.height == 384
+        && generator.settings.shape.min_y == -64
+        && generator.settings.shape.height == 384)
+        .then_some(generator.as_ref())
+}
+
 /// Samples one bounded pull batch using the same generator instance the
 /// canonical world uses. Never opens a chunk or updates the journal.
 pub fn sample_batch(
     generator: &super::generator::WorldGenerator,
     request: &super::distant_batch::Request,
+    build: [u8; 32],
 ) -> super::distant_batch::Response {
     use super::distant_batch::{Response, Unavailable};
-    use super::generator::WorldGenerator;
-    let WorldGenerator::Noise(generator) = generator else {
+    let Some(scope) = preview_scope(generator, build) else {
         return Response::unavailable(request, Unavailable::Unsupported);
     };
-    // The approximation is currently qualified only for the vanilla-shaped
-    // overworld, not custom heightmaps, Nether roofs or End islands.
-    if generator.dimension.minecraft_name != "minecraft:overworld"
-        || generator.diffusion.is_some()
-        || generator.dimension.min_y != -64
-        || generator.dimension.height != 384
-        || generator.settings.shape.min_y != -64
-        || generator.settings.shape.height != 384
-    {
-        return Response::unavailable(request, Unavailable::Unsupported);
+    if request.scope() != scope {
+        return Response::unavailable(request, Unavailable::Stale);
     }
+    let Some(generator) = supported_noise(generator) else {
+        return Response::unavailable(request, Unavailable::Unsupported);
+    };
     let mut sampler = DensitySurfaceSampler::new(generator, 8);
     let tiles = request
         .tiles()
@@ -177,13 +214,14 @@ mod tests {
         let request = Request::new(
             7,
             1,
+            preview_scope(&world, [1; 32]).unwrap(),
             vec![
                 TileSpec::new(-3, 5, 4).unwrap(),
                 TileSpec::new(-2, 5, 16).unwrap(),
             ],
         )
         .unwrap();
-        let response = sample_batch(&world, &request);
+        let response = sample_batch(&world, &request, [1; 32]);
         assert!(response.validate_for(&request).is_ok());
         let ResultTiles::Ready(tiles) = response.result() else {
             panic!("expected samples");
@@ -204,8 +242,43 @@ mod tests {
             None,
         )));
         assert_eq!(
-            sample_batch(&nether, &request),
+            sample_batch(&nether, &request, [1; 32]),
             Response::unavailable(&request, Unavailable::Unsupported)
+        );
+    }
+
+    #[test]
+    fn scope_changes_with_seed_settings_and_build() {
+        use crate::generation::generator::WorldGenerator;
+        let world = |seed, settings| {
+            WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
+                Seed(seed),
+                Dimension::OVERWORLD,
+                settings,
+            )))
+        };
+        let base = world(42, None);
+        let scope = preview_scope(&base, [1; 32]).unwrap();
+        assert_eq!(preview_scope(&world(42, None), [1; 32]), Some(scope));
+        assert_ne!(preview_scope(&world(43, None), [1; 32]), Some(scope));
+        assert_ne!(
+            preview_scope(&world(42, Some("minecraft:amplified")), [1; 32]),
+            Some(scope)
+        );
+        assert_ne!(preview_scope(&base, [2; 32]), Some(scope));
+        let request = super::super::distant_batch::Request::new(
+            1,
+            1,
+            scope,
+            vec![super::super::distant_batch::TileSpec::new(0, 0, 16).unwrap()],
+        )
+        .unwrap();
+        assert_eq!(
+            sample_batch(&base, &request, [2; 32]),
+            super::super::distant_batch::Response::unavailable(
+                &request,
+                super::super::distant_batch::Unavailable::Stale
+            )
         );
     }
 

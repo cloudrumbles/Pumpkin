@@ -9,8 +9,65 @@ use super::distant_tile::HeightTile;
 pub const REQUEST: &str = "ironore:lod_height_request";
 pub const RESPONSE: &str = "ironore:lod_height_batch";
 pub const MAX_TILES: usize = 256;
-pub const VERSION: u8 = 1;
-const HEADER: usize = 19; // version, epoch, request id, count
+pub const VERSION: u8 = 2;
+pub const SCOPE_REQUEST: &str = "ironore:lod_height_scope";
+pub const SCOPE_RESPONSE: &str = "ironore:lod_height_identity";
+pub type GeneratorScope = [u8; 32];
+const HEADER: usize = 51; // version, epoch, request id, count, generator identity
+
+/// Negotiation is separate from the canonical LOD journal. A server must
+/// explicitly answer with the identity of the sampler it will use.
+pub fn scope_request(epoch: u64) -> [u8; 9] {
+    let mut bytes = [0; 9];
+    bytes[0] = VERSION;
+    bytes[1..].copy_from_slice(&epoch.to_be_bytes());
+    bytes
+}
+
+pub fn decode_scope_request(bytes: &[u8]) -> Result<u64, &'static str> {
+    if bytes.len() != 9 || bytes[0] != VERSION {
+        return Err("invalid scope request");
+    }
+    let epoch = u64::from_be_bytes(bytes[1..].try_into().unwrap());
+    if epoch == 0 {
+        return Err("zero scope epoch");
+    }
+    Ok(epoch)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopeResponse {
+    pub epoch: u64,
+    pub scope: Option<GeneratorScope>,
+}
+
+impl ScopeResponse {
+    pub fn encode(self) -> [u8; 42] {
+        let mut bytes = [0; 42];
+        bytes[..9].copy_from_slice(&scope_request(self.epoch));
+        if let Some(scope) = self.scope {
+            bytes[9] = 1;
+            bytes[10..].copy_from_slice(&scope);
+        }
+        bytes
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() != 42 {
+            return Err("invalid scope response length");
+        }
+        let epoch = decode_scope_request(&bytes[..9])?;
+        let scope: GeneratorScope = bytes[10..].try_into().unwrap();
+        match (bytes[9], scope == [0; 32]) {
+            (0, true) => Ok(Self { epoch, scope: None }),
+            (1, false) => Ok(Self {
+                epoch,
+                scope: Some(scope),
+            }),
+            _ => Err("invalid scope response"),
+        }
+    }
+}
 const WORLD_CHUNKS: i32 = 1_875_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -54,12 +111,19 @@ impl TileSpec {
 pub struct Request {
     epoch: u64,
     id: u64,
+    scope: GeneratorScope,
     tiles: Box<[TileSpec]>,
 }
 
 impl Request {
-    pub fn new(epoch: u64, id: u64, tiles: Vec<TileSpec>) -> Result<Self, &'static str> {
-        if epoch == 0 || id == 0 || tiles.is_empty() || tiles.len() > MAX_TILES {
+    pub fn new(
+        epoch: u64,
+        id: u64,
+        scope: GeneratorScope,
+        tiles: Vec<TileSpec>,
+    ) -> Result<Self, &'static str> {
+        if epoch == 0 || id == 0 || scope == [0; 32] || tiles.is_empty() || tiles.len() > MAX_TILES
+        {
             return Err("invalid request identity or count");
         }
         let mut seen = HashSet::with_capacity(tiles.len());
@@ -72,6 +136,7 @@ impl Request {
         Ok(Self {
             epoch,
             id,
+            scope,
             tiles: tiles.into_boxed_slice(),
         })
     }
@@ -82,12 +147,15 @@ impl Request {
     pub fn id(&self) -> u64 {
         self.id
     }
+    pub fn scope(&self) -> GeneratorScope {
+        self.scope
+    }
     pub fn tiles(&self) -> &[TileSpec] {
         &self.tiles
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = header(self.epoch, self.id, self.tiles.len());
+        let mut out = header(self.epoch, self.id, self.scope, self.tiles.len());
         for tile in &self.tiles {
             out.extend(tile.x.to_be_bytes());
             out.extend(tile.z.to_be_bytes());
@@ -97,7 +165,7 @@ impl Request {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
-        let (epoch, id, count) = parse_header(bytes)?;
+        let (epoch, id, scope, count) = parse_header(bytes)?;
         if count == 0 || bytes.len() != HEADER + 9 * count {
             return Err("wrong request length");
         }
@@ -109,7 +177,7 @@ impl Request {
                 step: b[8],
             })
             .collect();
-        Self::new(epoch, id, tiles)
+        Self::new(epoch, id, scope, tiles)
     }
 }
 
@@ -133,6 +201,7 @@ pub enum ResultTiles {
 pub struct Response {
     epoch: u64,
     id: u64,
+    scope: GeneratorScope,
     result: ResultTiles,
 }
 
@@ -141,6 +210,7 @@ impl Response {
         let out = Self {
             epoch: request.epoch,
             id: request.id,
+            scope: request.scope,
             result: ResultTiles::Ready(tiles.into_boxed_slice()),
         };
         out.validate_for(request)?;
@@ -151,6 +221,7 @@ impl Response {
         Self {
             epoch: request.epoch,
             id: request.id,
+            scope: request.scope,
             result: ResultTiles::Unavailable(reason),
         }
     }
@@ -168,8 +239,8 @@ impl Response {
     }
 
     pub fn validate_for(&self, request: &Request) -> Result<(), &'static str> {
-        if (self.epoch, self.id) != (request.epoch, request.id) {
-            return Err("response belongs to a different epoch or request");
+        if (self.epoch, self.id, self.scope) != (request.epoch, request.id, request.scope) {
+            return Err("response belongs to a different epoch, request or generator");
         }
         if let ResultTiles::Ready(tiles) = &self.result
             && (tiles.len() != request.tiles.len()
@@ -187,12 +258,12 @@ impl Response {
     pub fn encode(&self) -> Vec<u8> {
         match &self.result {
             ResultTiles::Unavailable(reason) => {
-                let mut out = header(self.epoch, self.id, 0);
+                let mut out = header(self.epoch, self.id, self.scope, 0);
                 out.push(*reason as u8);
                 out
             }
             ResultTiles::Ready(tiles) => {
-                let mut out = header(self.epoch, self.id, tiles.len());
+                let mut out = header(self.epoch, self.id, self.scope, tiles.len());
                 out.push(0);
                 for tile in tiles {
                     let wire = tile.encode();
@@ -205,7 +276,7 @@ impl Response {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
-        let (epoch, id, count) = parse_header(bytes)?;
+        let (epoch, id, scope, count) = parse_header(bytes)?;
         let (&status, mut rest) = bytes[HEADER..]
             .split_first()
             .ok_or("missing response status")?;
@@ -246,29 +317,36 @@ impl Response {
         if !rest.is_empty() {
             return Err("trailing response bytes");
         }
-        Ok(Self { epoch, id, result })
+        Ok(Self {
+            epoch,
+            id,
+            scope,
+            result,
+        })
     }
 }
 
-fn header(epoch: u64, id: u64, count: usize) -> Vec<u8> {
+fn header(epoch: u64, id: u64, scope: GeneratorScope, count: usize) -> Vec<u8> {
     let mut bytes = vec![VERSION];
     bytes.extend(epoch.to_be_bytes());
     bytes.extend(id.to_be_bytes());
     bytes.extend((count as u16).to_be_bytes());
+    bytes.extend(scope);
     bytes
 }
 
-fn parse_header(bytes: &[u8]) -> Result<(u64, u64, usize), &'static str> {
+fn parse_header(bytes: &[u8]) -> Result<(u64, u64, GeneratorScope, usize), &'static str> {
     if bytes.len() < HEADER || bytes[0] != VERSION {
         return Err("invalid batch header");
     }
     let epoch = u64::from_be_bytes(bytes[1..9].try_into().unwrap());
     let id = u64::from_be_bytes(bytes[9..17].try_into().unwrap());
     let count = usize::from(u16::from_be_bytes(bytes[17..19].try_into().unwrap()));
-    if epoch == 0 || id == 0 || count > MAX_TILES {
+    let scope: GeneratorScope = bytes[19..51].try_into().unwrap();
+    if epoch == 0 || id == 0 || scope == [0; 32] || count > MAX_TILES {
         return Err("invalid batch header");
     }
-    Ok((epoch, id, count))
+    Ok((epoch, id, scope, count))
 }
 
 #[cfg(test)]
@@ -279,6 +357,7 @@ mod tests {
         Request::new(
             7,
             9,
+            [7; 32],
             vec![
                 TileSpec::new(-3, 5, 4).unwrap(),
                 TileSpec::new(-2, 5, 16).unwrap(),
@@ -290,13 +369,12 @@ mod tests {
     #[test]
     fn exact_wire_and_roundtrip() {
         let req = request();
-        assert_eq!(
-            req.encode(),
-            [
-                1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 9, 0, 2, 255, 255, 255, 253, 0, 0,
-                0, 5, 4, 255, 255, 255, 254, 0, 0, 0, 5, 16,
-            ]
-        );
+        let mut expected = vec![2, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 9, 0, 2];
+        expected.extend([7; 32]);
+        expected.extend([
+            255, 255, 255, 253, 0, 0, 0, 5, 4, 255, 255, 255, 254, 0, 0, 0, 5, 16,
+        ]);
+        assert_eq!(req.encode(), expected);
         assert_eq!(Request::decode(&req.encode()), Ok(req.clone()));
         let reply = Response::ready(
             &req,
@@ -307,7 +385,7 @@ mod tests {
         )
         .unwrap();
         let bytes = reply.encode();
-        assert_eq!(bytes.len(), 100);
+        assert_eq!(bytes.len(), 132);
         assert_eq!(Response::decode(&bytes), Ok(reply.clone()));
         assert!(reply.validate_for(&req).is_ok());
         for n in 0..bytes.len() {
@@ -321,9 +399,10 @@ mod tests {
     #[test]
     fn refuses_duplicate_out_of_range_oversize_and_zero_identity() {
         let tile = TileSpec::new(1, 2, 4).unwrap();
-        assert!(Request::new(1, 1, vec![tile, tile]).is_err());
-        assert!(Request::new(1, 1, vec![tile; MAX_TILES + 1]).is_err());
-        assert!(Request::new(0, 1, vec![tile]).is_err());
+        assert!(Request::new(1, 1, [7; 32], vec![tile, tile]).is_err());
+        assert!(Request::new(1, 1, [7; 32], vec![tile; MAX_TILES + 1]).is_err());
+        assert!(Request::new(0, 1, [7; 32], vec![tile]).is_err());
+        assert!(Request::new(1, 1, [0; 32], vec![tile]).is_err());
         assert!(TileSpec::new(i32::MAX, 0, 4).is_err());
         assert!(TileSpec::new(0, 0, 1).is_err());
         assert!(!tile.within((i32::MIN, i32::MAX), 512));
@@ -339,9 +418,11 @@ mod tests {
         let req = request();
         let reply = Response::unavailable(&req, Unavailable::Busy);
         assert_eq!(Response::decode(&reply.encode()), Ok(reply.clone()));
-        let later = Request::new(8, 9, req.tiles().to_vec()).unwrap();
+        let later = Request::new(8, 9, [7; 32], req.tiles().to_vec()).unwrap();
         assert!(reply.validate_for(&later).is_err());
-        let later = Request::new(7, 10, req.tiles().to_vec()).unwrap();
+        let wrong_scope = Request::new(7, 9, [8; 32], req.tiles().to_vec()).unwrap();
+        assert!(reply.validate_for(&wrong_scope).is_err());
+        let later = Request::new(7, 10, [7; 32], req.tiles().to_vec()).unwrap();
         assert!(reply.validate_for(&later).is_err());
         assert!(
             Response::ready(&req, vec![HeightTile::new(-3, 5, 4, vec![0; 25]).unwrap()]).is_err()
@@ -353,6 +434,31 @@ mod tests {
                     HeightTile::new(-2, 5, 16, vec![0; 4]).unwrap(),
                     HeightTile::new(-3, 5, 4, vec![0; 25]).unwrap(),
                 ]
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+    #[test]
+    fn scope_handshake_is_fixed_size_and_nonzero() {
+        assert_eq!(decode_scope_request(&scope_request(42)), Ok(42));
+        assert!(decode_scope_request(&scope_request(0)).is_err());
+        for scope in [None, Some([31; 32])] {
+            let reply = ScopeResponse { epoch: 42, scope };
+            assert_eq!(ScopeResponse::decode(&reply.encode()), Ok(reply));
+            assert!(ScopeResponse::decode(&reply.encode()[..41]).is_err());
+        }
+        assert!(
+            ScopeResponse::decode(
+                &ScopeResponse {
+                    epoch: 42,
+                    scope: Some([0; 32])
+                }
+                .encode()
             )
             .is_err()
         );

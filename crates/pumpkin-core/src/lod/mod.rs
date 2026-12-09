@@ -107,6 +107,10 @@ impl LodService {
 /// client sends, and returns whether it was. A malformed payload disconnects
 /// the player.
 pub fn receive_payload(player: &Arc<Player>, channel: &str, data: &[u8]) -> bool {
+    if channel == pumpkin_world::generation::distant_batch::SCOPE_REQUEST {
+        preview::receive_scope(player, data);
+        return true;
+    }
     if channel == pumpkin_world::generation::distant_batch::REQUEST {
         preview::receive(player, data);
         return true;
