@@ -10,6 +10,7 @@
 mod disc;
 mod known;
 mod protocol;
+mod preview;
 mod window;
 
 use std::collections::VecDeque;
@@ -106,6 +107,10 @@ impl LodService {
 /// client sends, and returns whether it was. A malformed payload disconnects
 /// the player.
 pub fn receive_payload(player: &Arc<Player>, channel: &str, data: &[u8]) -> bool {
+    if channel == pumpkin_world::generation::distant_batch::REQUEST {
+        preview::receive(player, data);
+        return true;
+    }
     let message = match channel {
         protocol::REQUEST => protocol::read_request(data).map(|request| Message::Request {
             player: player.clone(),

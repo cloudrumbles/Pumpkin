@@ -121,12 +121,93 @@ impl<'a> DensitySurfaceSampler<'a> {
     }
 }
 
+/// Samples one bounded pull batch using the same generator instance the
+/// canonical world uses. Never opens a chunk or updates the journal.
+pub fn sample_batch(
+    generator: &super::generator::WorldGenerator,
+    request: &super::distant_batch::Request,
+) -> super::distant_batch::Response {
+    use super::distant_batch::{Response, Unavailable};
+    use super::generator::WorldGenerator;
+    let WorldGenerator::Noise(generator) = generator else {
+        return Response::unavailable(request, Unavailable::Unsupported);
+    };
+    // The approximation is currently qualified only for the vanilla-shaped
+    // overworld, not custom heightmaps, Nether roofs or End islands.
+    if generator.dimension.minecraft_name != "minecraft:overworld"
+        || generator.diffusion.is_some()
+        || generator.dimension.min_y != -64
+        || generator.dimension.height != 384
+        || generator.settings.shape.min_y != -64
+        || generator.settings.shape.height != 384
+    {
+        return Response::unavailable(request, Unavailable::Unsupported);
+    }
+    let mut sampler = DensitySurfaceSampler::new(generator, 8);
+    let tiles = request
+        .tiles()
+        .iter()
+        .map(|spec| sampler.sample_tile(spec.x, spec.z, spec.step))
+        .collect::<Result<Vec<_>, _>>();
+    match tiles {
+        Ok(tiles) => Response::ready(request, tiles)
+            .unwrap_or_else(|_| Response::unavailable(request, Unavailable::Failed)),
+        Err(_) => Response::unavailable(request, Unavailable::Failed),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::generation::generator::VanillaGenerator;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::world_seed::Seed;
+
+    #[test]
+    fn pull_batch_samples_native_density_and_rejects_other_dimensions() {
+        use crate::generation::distant_batch::{
+            Request, Response, ResultTiles, TileSpec, Unavailable,
+        };
+        use crate::generation::generator::WorldGenerator;
+        let world = WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
+            Seed(42),
+            Dimension::OVERWORLD,
+            None,
+        )));
+        let request = Request::new(
+            7,
+            1,
+            vec![
+                TileSpec::new(-3, 5, 4).unwrap(),
+                TileSpec::new(-2, 5, 16).unwrap(),
+            ],
+        )
+        .unwrap();
+        let response = sample_batch(&world, &request);
+        assert!(response.validate_for(&request).is_ok());
+        let ResultTiles::Ready(tiles) = response.result() else {
+            panic!("expected samples");
+        };
+        let WorldGenerator::Noise(native) = &world else {
+            unreachable!()
+        };
+        let mut sampler = DensitySurfaceSampler::new(native, 8);
+        for (tile, spec) in tiles.iter().zip(request.tiles()) {
+            assert_eq!(
+                *tile,
+                sampler.sample_tile(spec.x, spec.z, spec.step).unwrap()
+            );
+        }
+        let nether = WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
+            Seed(42),
+            Dimension::NETHER,
+            None,
+        )));
+        assert_eq!(
+            sample_batch(&nether, &request),
+            Response::unavailable(&request, Unavailable::Unsupported)
+        );
+    }
 
     #[test]
     fn tiles_are_deterministic_and_share_exact_edges() {

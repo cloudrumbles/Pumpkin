@@ -88,7 +88,8 @@ mod tests {
 
     #[test]
     fn payload_roundtrip_rejects_bad_dimensions_and_trailing_bytes() {
-        let tile = HeightTile::new(-31, 2000, 8, (0..9).map(|n| (n * 3 - 50) as i16).collect()).unwrap();
+        let tile =
+            HeightTile::new(-31, 2000, 8, (0..9).map(|n| (n * 3 - 50) as i16).collect()).unwrap();
         let encoded = tile.encode();
         assert_eq!(&encoded[0..10], &[1, 8, 255, 255, 255, 225, 0, 0, 7, 208]);
         assert_eq!(HeightTile::decode(&encoded), Ok(tile));
@@ -122,7 +123,10 @@ mod tests {
             assert_eq!(left, HeightTile::decode(&left.encode()).unwrap());
             let side = super::side(step).unwrap();
             for z in 0..side {
-                assert_eq!(left.heights()[z * side + side - 1], right.heights()[z * side]);
+                assert_eq!(
+                    left.heights()[z * side + side - 1],
+                    right.heights()[z * side]
+                );
             }
             assert_eq!(left, b.sample_tile(-2, 3, step).unwrap());
         }
