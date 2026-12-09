@@ -117,12 +117,7 @@ impl<'a> DensitySurfaceSampler<'a> {
                 );
             }
         }
-        Ok(HeightTile {
-            chunk_x,
-            chunk_z,
-            step,
-            heights: heights.into_boxed_slice(),
-        })
+        HeightTile::new(chunk_x, chunk_z, step, heights).map_err(|_| "invalid height tile")
     }
 }
 
@@ -145,7 +140,7 @@ mod tests {
             assert_eq!(HeightTile::decode(&a.encode()), Ok(a.clone()));
             let side = 16 / usize::from(step) + 1;
             for z in 0..side {
-                assert_eq!(a.heights[z * side + side - 1], b.heights[z * side]);
+                assert_eq!(a.heights()[z * side + side - 1], b.heights()[z * side]);
             }
         }
     }

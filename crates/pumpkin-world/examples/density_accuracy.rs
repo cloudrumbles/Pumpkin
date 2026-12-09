@@ -129,7 +129,7 @@ impl Stats {
     }
 }
 fn interpolated_height(tile: &HeightTile, x: u8, z: u8) -> i32 {
-    let step = tile.step as usize;
+    let step = tile.step() as usize;
     let side = 16 / step + 1;
     let x = usize::from(x);
     let z = usize::from(z);
@@ -140,10 +140,10 @@ fn interpolated_height(tile: &HeightTile, x: u8, z: u8) -> i32 {
     let dx = (x % step) as i32;
     let dz = (z % step) as i32;
     let s = step as i32;
-    let a = i32::from(tile.heights[z0 * side + x0]);
-    let b = i32::from(tile.heights[z0 * side + x1]);
-    let c = i32::from(tile.heights[z1 * side + x0]);
-    let d = i32::from(tile.heights[z1 * side + x1]);
+    let a = i32::from(tile.heights()[z0 * side + x0]);
+    let b = i32::from(tile.heights()[z0 * side + x1]);
+    let c = i32::from(tile.heights()[z1 * side + x0]);
+    let d = i32::from(tile.heights()[z1 * side + x1]);
     (a * (s - dx) * (s - dz) + b * dx * (s - dz) + c * (s - dx) * dz + d * dx * dz) / (s * s)
 }
 fn main() {
