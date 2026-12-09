@@ -10,6 +10,7 @@ use crate::generation::noise::router::surface_height_sampler::{
     SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
 };
 use pumpkin_util::math::vector3::Vector3;
+use rustc_hash::FxHashMap;
 
 use super::coarse_surface::HeightTile;
 
@@ -23,6 +24,9 @@ pub struct DensitySurfaceSampler<'a> {
     sea_level: i32,
     vertical_step: i32,
     tiles_since_reset: usize,
+    // Adjacent tiles share exact world-space knots. Never evaluate the same
+    // final-density column twice in a bounded sampling epoch.
+    sampled_heights: FxHashMap<(i32, i32), i16>,
 }
 
 const CACHE_RESET_TILES: usize = 2048;
@@ -46,6 +50,7 @@ impl<'a> DensitySurfaceSampler<'a> {
             sea_level: generator.settings.sea_level,
             vertical_step: vertical_step.max(1),
             tiles_since_reset: 0,
+            sampled_heights: FxHashMap::default(),
         }
     }
 
@@ -98,6 +103,7 @@ impl<'a> DensitySurfaceSampler<'a> {
         // its retained memory for long-distance exploration.
         if self.tiles_since_reset == CACHE_RESET_TILES {
             self.preliminary.clear_cached_heights();
+            self.sampled_heights.clear();
             self.tiles_since_reset = 0;
         }
         self.tiles_since_reset += 1;
@@ -112,17 +118,91 @@ impl<'a> DensitySurfaceSampler<'a> {
                 let bz = z0
                     .checked_add((z as i32) * i32::from(step))
                     .ok_or("z coordinate overflow")?;
-                heights.push(
-                    i16::try_from(self.estimate_height(bx, bz)).map_err(|_| "height overflow")?,
-                );
+                let height = match self.sampled_heights.get(&(bx, bz)) {
+                    Some(&height) => height,
+                    None => {
+                        let height = i16::try_from(self.estimate_height(bx, bz))
+                            .map_err(|_| "height overflow")?;
+                        self.sampled_heights.insert((bx, bz), height);
+                        height
+                    }
+                };
+                heights.push(height);
             }
         }
-        Ok(HeightTile {
-            chunk_x,
-            chunk_z,
-            step,
-            heights: heights.into_boxed_slice(),
-        })
+        HeightTile::new(chunk_x, chunk_z, step, heights).map_err(|_| "invalid height tile")
+    }
+}
+
+/// A supported sampler's identity is derived from the exact server binary,
+/// the seed, dimension bounds, noise-settings selector and sampler ABI.
+/// This conservatively invalidates previews even after unrelated rebuilds.
+/// An identity never authorizes canonical coverage or server-side edits.
+pub fn preview_scope(
+    generator: &super::generator::WorldGenerator,
+    build: [u8; 32],
+) -> Option<super::distant_batch::GeneratorScope> {
+    use sha2::{Digest, Sha256};
+    let generator = supported_noise(generator)?;
+    let mut hash = Sha256::new();
+    hash.update(b"ironore-height-preview-v2");
+    hash.update(build);
+    hash.update(generator.random_config.seed.to_be_bytes());
+    hash.update(generator.dimension.min_y.to_be_bytes());
+    hash.update(generator.dimension.height.to_be_bytes());
+    hash.update(generator.settings.sea_level.to_be_bytes());
+    match &generator.preview_settings_name {
+        Some(name) => {
+            hash.update([1]);
+            hash.update(name.as_bytes());
+        }
+        None => hash.update([0]),
+    }
+    Some(hash.finalize().into())
+}
+
+fn supported_noise(generator: &super::generator::WorldGenerator) -> Option<&VanillaGenerator> {
+    use super::generator::WorldGenerator;
+    let WorldGenerator::Noise(generator) = generator else {
+        return None;
+    };
+    // Currently only a vanilla-height overworld noise generator.
+    (generator.dimension.minecraft_name == "minecraft:overworld"
+        && generator.diffusion.is_none()
+        && generator.dimension.min_y == -64
+        && generator.dimension.height == 384
+        && generator.settings.shape.min_y == -64
+        && generator.settings.shape.height == 384)
+        .then_some(generator.as_ref())
+}
+
+/// Samples one bounded pull batch using the same generator instance the
+/// canonical world uses. Never opens a chunk or updates the journal.
+pub fn sample_batch(
+    generator: &super::generator::WorldGenerator,
+    request: &super::distant_batch::Request,
+    build: [u8; 32],
+) -> super::distant_batch::Response {
+    use super::distant_batch::{Response, Unavailable};
+    let Some(scope) = preview_scope(generator, build) else {
+        return Response::unavailable(request, Unavailable::Unsupported);
+    };
+    if request.scope() != scope {
+        return Response::unavailable(request, Unavailable::Stale);
+    }
+    let Some(generator) = supported_noise(generator) else {
+        return Response::unavailable(request, Unavailable::Unsupported);
+    };
+    let mut sampler = DensitySurfaceSampler::new(generator, 8);
+    let tiles = request
+        .tiles()
+        .iter()
+        .map(|spec| sampler.sample_tile(spec.x, spec.z, spec.step))
+        .collect::<Result<Vec<_>, _>>();
+    match tiles {
+        Ok(tiles) => Response::ready(request, tiles)
+            .unwrap_or_else(|_| Response::unavailable(request, Unavailable::Failed)),
+        Err(_) => Response::unavailable(request, Unavailable::Failed),
     }
 }
 
@@ -132,6 +212,114 @@ mod tests {
     use crate::generation::generator::VanillaGenerator;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::world_seed::Seed;
+
+    #[test]
+    fn pull_batch_samples_native_density_and_rejects_other_dimensions() {
+        use crate::generation::distant_batch::{
+            Request, Response, ResultTiles, TileSpec, Unavailable,
+        };
+        use crate::generation::generator::WorldGenerator;
+        let world = WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
+            Seed(42),
+            Dimension::OVERWORLD,
+            None,
+        )));
+        let request = Request::new(
+            7,
+            1,
+            preview_scope(&world, [1; 32]).unwrap(),
+            vec![
+                TileSpec::new(-3, 5, 4).unwrap(),
+                TileSpec::new(-2, 5, 16).unwrap(),
+            ],
+        )
+        .unwrap();
+        let response = sample_batch(&world, &request, [1; 32]);
+        assert!(response.validate_for(&request).is_ok());
+        let ResultTiles::Ready(tiles) = response.result() else {
+            panic!("expected samples");
+        };
+        let WorldGenerator::Noise(native) = &world else {
+            unreachable!()
+        };
+        let mut sampler = DensitySurfaceSampler::new(native, 8);
+        for (tile, spec) in tiles.iter().zip(request.tiles()) {
+            assert_eq!(
+                *tile,
+                sampler.sample_tile(spec.x, spec.z, spec.step).unwrap()
+            );
+        }
+        let nether = WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
+            Seed(42),
+            Dimension::THE_NETHER,
+            None,
+        )));
+        assert_eq!(
+            sample_batch(&nether, &request, [1; 32]),
+            Response::unavailable(&request, Unavailable::Unsupported)
+        );
+    }
+
+    #[test]
+    fn scope_changes_with_seed_settings_and_build() {
+        use crate::generation::generator::WorldGenerator;
+        let world = |seed, settings| {
+            WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
+                Seed(seed),
+                Dimension::OVERWORLD,
+                settings,
+            )))
+        };
+        let base = world(42, None);
+        let scope = preview_scope(&base, [1; 32]).unwrap();
+        assert_eq!(preview_scope(&world(42, None), [1; 32]), Some(scope));
+        assert_ne!(preview_scope(&world(43, None), [1; 32]), Some(scope));
+        assert_ne!(
+            preview_scope(&world(42, Some("minecraft:amplified")), [1; 32]),
+            Some(scope)
+        );
+        assert_ne!(preview_scope(&base, [2; 32]), Some(scope));
+        let request = super::super::distant_batch::Request::new(
+            1,
+            1,
+            scope,
+            vec![super::super::distant_batch::TileSpec::new(0, 0, 16).unwrap()],
+        )
+        .unwrap();
+        assert_eq!(
+            sample_batch(&base, &request, [2; 32]),
+            super::super::distant_batch::Response::unavailable(
+                &request,
+                super::super::distant_batch::Unavailable::Stale
+            )
+        );
+    }
+
+    #[test]
+    fn shared_knots_are_evaluated_once_and_match_uncached_density() {
+        let generator = VanillaGenerator::new_with_settings(Seed(42), Dimension::OVERWORLD, None);
+        let mut sampler = DensitySurfaceSampler::new(&generator, 8);
+        let mut reference = DensitySurfaceSampler::new(&generator, 8);
+        for (x, z, step) in [(0, 0, 16), (1, 0, 16), (0, 1, 16), (1, 1, 16), (0, 0, 4)] {
+            let tile = sampler.sample_tile(x, z, step).unwrap();
+            let side = 16 / usize::from(step) + 1;
+            for iz in 0..side {
+                for ix in 0..side {
+                    let bx = x * 16 + ix as i32 * i32::from(step);
+                    let bz = z * 16 + iz as i32 * i32::from(step);
+                    assert_eq!(
+                        i32::from(tile.heights()[iz * side + ix]),
+                        reference.estimate_height(bx, bz)
+                    );
+                }
+            }
+        }
+        // 2x2 coarse tiles have 9 unique knots, the fine tile adds 21.
+        assert_eq!(sampler.sampled_heights.len(), 30);
+        sampler.tiles_since_reset = CACHE_RESET_TILES;
+        sampler.sample_tile(8, 8, 16).unwrap();
+        assert_eq!(sampler.sampled_heights.len(), 4);
+    }
 
     #[test]
     fn tiles_are_deterministic_and_share_exact_edges() {
@@ -145,7 +333,7 @@ mod tests {
             assert_eq!(HeightTile::decode(&a.encode()), Ok(a.clone()));
             let side = 16 / usize::from(step) + 1;
             for z in 0..side {
-                assert_eq!(a.heights[z * side + side - 1], b.heights[z * side]);
+                assert_eq!(a.heights()[z * side + side - 1], b.heights()[z * side]);
             }
         }
     }

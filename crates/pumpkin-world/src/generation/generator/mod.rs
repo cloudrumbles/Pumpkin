@@ -131,6 +131,8 @@ impl WorldGenerator {
 }
 
 pub struct VanillaGenerator {
+    // Original settings selector is part of the provisional sampler identity.
+    pub(crate) preview_settings_name: Option<String>,
     pub random_config: GlobalRandomConfig,
     pub base_router: ProtoNoiseRouters,
     pub dimension: Dimension,
@@ -156,7 +158,10 @@ pub struct VanillaGenerator {
 
 impl VanillaGenerator {
     /// Shapes the terrain and picks biomes from `terrain` instead of noise.
-    pub fn use_diffusion(&mut self, terrain: &'static crate::generation::terrain_diffusion::DiffusionTerrain) {
+    pub fn use_diffusion(
+        &mut self,
+        terrain: &'static crate::generation::terrain_diffusion::DiffusionTerrain,
+    ) {
         self.diffusion = Some(terrain);
         self.biome_supplier = crate::biome::ActiveBiomeSupplier::Diffusion(terrain);
         self.possible_biomes = self.biome_supplier.possible_biomes();
@@ -284,6 +289,7 @@ impl VanillaGenerator {
         };
 
         Self {
+            preview_settings_name: settings_name.map(str::to_owned),
             random_config,
             base_router,
             dimension,

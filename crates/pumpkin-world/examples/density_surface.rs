@@ -40,15 +40,15 @@ fn main() {
                         let tile = sampler.sample_tile(x, z, step).expect("valid grid");
                         let bytes = tile.encode();
                         let sum: u64 = tile
-                            .heights
+                            .heights()
                             .iter()
                             .map(|height| (*height as i64 as u64).rotate_left(9))
                             .fold(0, u64::wrapping_add);
                         (
                             black_box(sum),
                             black_box(bytes.len()),
-                            *tile.heights.iter().min().unwrap(),
-                            *tile.heights.iter().max().unwrap(),
+                            *tile.heights().iter().min().unwrap(),
+                            *tile.heights().iter().max().unwrap(),
                         )
                     },
                 )

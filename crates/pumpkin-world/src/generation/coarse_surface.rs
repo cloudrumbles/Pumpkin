@@ -8,71 +8,14 @@ use crate::generation::noise::router::surface_height_sampler::{
     SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
 };
 
-const WIRE_VERSION: u8 = 1;
-const CHUNK_BLOCKS: i32 = 16;
-const HEADER_BYTES: usize = 10;
+pub use super::distant_tile::HeightTile;
 
-/// One provisional, seed-derived height grid with samples on both edges.
-/// Including the +16 edge means neighboring tiles share exact endpoints.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeightTile {
-    pub chunk_x: i32,
-    pub chunk_z: i32,
-    /// Block spacing: 4, 8 or 16. Never use these samples as canonical voxels.
-    pub step: u8,
-    pub heights: Box<[i16]>,
-}
+const CHUNK_BLOCKS: i32 = 16;
 
 fn side(step: u8) -> Option<usize> {
     match step {
-        4 | 8 | 16 => Some((CHUNK_BLOCKS as usize / usize::from(step)) + 1),
+        4 | 8 | 16 => Some(16 / usize::from(step) + 1),
         _ => None,
-    }
-}
-
-impl HeightTile {
-    /// Wire layout: version:u8, step:u8, `chunk_x:i32be`, `chunk_z:i32be`,
-    /// followed by (16/step+1)^2 i16be heights in Z-major order.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        let mut data = Vec::with_capacity(HEADER_BYTES + self.heights.len() * 2);
-        data.extend_from_slice(&[WIRE_VERSION, self.step]);
-        data.extend_from_slice(&self.chunk_x.to_be_bytes());
-        data.extend_from_slice(&self.chunk_z.to_be_bytes());
-        for &height in &self.heights {
-            data.extend_from_slice(&height.to_be_bytes());
-        }
-        data
-    }
-
-    /// Strictly validates the compact prototype payload; corrupted or
-    /// unexpected formats are rejected, never treated as missing terrain.
-    pub fn decode(data: &[u8]) -> Result<Self, &'static str> {
-        if data.len() < HEADER_BYTES {
-            return Err("truncated height-tile header");
-        }
-        if data[0] != WIRE_VERSION {
-            return Err("unsupported height-tile version");
-        }
-        let step = data[1];
-        let count = side(step).ok_or("invalid height-tile step")?.pow(2);
-        if data.len() != HEADER_BYTES + count * 2 {
-            return Err("invalid height-tile payload length");
-        }
-        let chunk_x = i32::from_be_bytes(data[2..6].try_into().map_err(|_| "invalid x")?);
-        let chunk_z = i32::from_be_bytes(data[6..10].try_into().map_err(|_| "invalid z")?);
-        let heights = data[HEADER_BYTES..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|bytes| i16::from_be_bytes([bytes[0], bytes[1]]))
-            .collect();
-        Ok(Self {
-            chunk_x,
-            chunk_z,
-            step,
-            heights,
-        })
     }
 }
 
@@ -132,12 +75,7 @@ impl<'a> CoarseSurfaceSampler<'a> {
                 heights.push(i16::try_from(y).map_err(|_| "height outside i16 range")?);
             }
         }
-        Ok(HeightTile {
-            chunk_x,
-            chunk_z,
-            step,
-            heights: heights.into_boxed_slice(),
-        })
+        HeightTile::new(chunk_x, chunk_z, step, heights).map_err(|_| "invalid height tile")
     }
 }
 
@@ -150,12 +88,8 @@ mod tests {
 
     #[test]
     fn payload_roundtrip_rejects_bad_dimensions_and_trailing_bytes() {
-        let tile = HeightTile {
-            chunk_x: -31,
-            chunk_z: 2000,
-            step: 8,
-            heights: (0..9).map(|n| (n * 3 - 50) as i16).collect(),
-        };
+        let tile =
+            HeightTile::new(-31, 2000, 8, (0..9).map(|n| (n * 3 - 50) as i16).collect()).unwrap();
         let encoded = tile.encode();
         assert_eq!(&encoded[0..10], &[1, 8, 255, 255, 255, 225, 0, 0, 7, 208]);
         assert_eq!(HeightTile::decode(&encoded), Ok(tile));
@@ -189,7 +123,10 @@ mod tests {
             assert_eq!(left, HeightTile::decode(&left.encode()).unwrap());
             let side = super::side(step).unwrap();
             for z in 0..side {
-                assert_eq!(left.heights[z * side + side - 1], right.heights[z * side]);
+                assert_eq!(
+                    left.heights()[z * side + side - 1],
+                    right.heights()[z * side]
+                );
             }
             assert_eq!(left, b.sample_tile(-2, 3, step).unwrap());
         }

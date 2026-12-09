@@ -585,10 +585,14 @@ impl ProtoChunk {
     }
 
     pub fn prime_heightmaps(&mut self) {
-        let bottom_y = self.generation_bottom_y() as i32;
-        let max_populated_y = bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
-        let top_y = (bottom_y + self.generation_height() as i32 - 1).min(max_populated_y);
-        let default_y = (self.bottom_y() as i32 - 1) as i16;
+        // The block map is indexed from the dimension bottom, not the noise
+        // settings' generation bottom. Diffusion and custom generators can
+        // populate terrain outside the noise settings' vertical range.
+        let bottom_y = i32::from(self.bottom_y());
+        let populated_height = (self.flat_block_map.len() / CHUNK_AREA)
+            .min(usize::from(self.height()));
+        let top_y = bottom_y + populated_height as i32 - 1;
+        let default_y = (bottom_y - 1) as i16;
 
         for lx in 0..16 {
             for lz in 0..16 {
