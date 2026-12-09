@@ -200,7 +200,7 @@ mod tests {
         }
         let nether = WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
             Seed(42),
-            Dimension::NETHER,
+            Dimension::THE_NETHER,
             None,
         )));
         assert_eq!(
