@@ -33,3 +33,6 @@ pub(crate) fn surface_biomes(
     assert!(neighborhood.is_complete());
     neighborhood
 }
+
+#[cfg(test)]
+mod tall_diffusion;
