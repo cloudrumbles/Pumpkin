@@ -10,6 +10,7 @@ use crate::generation::noise::router::surface_height_sampler::{
     SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
 };
 use pumpkin_util::math::vector3::Vector3;
+use rustc_hash::FxHashMap;
 
 use super::coarse_surface::HeightTile;
 
@@ -23,6 +24,9 @@ pub struct DensitySurfaceSampler<'a> {
     sea_level: i32,
     vertical_step: i32,
     tiles_since_reset: usize,
+    // Adjacent tiles share exact world-space knots. Never evaluate the same
+    // final-density column twice in a bounded sampling epoch.
+    sampled_heights: FxHashMap<(i32, i32), i16>,
 }
 
 const CACHE_RESET_TILES: usize = 2048;
@@ -46,6 +50,7 @@ impl<'a> DensitySurfaceSampler<'a> {
             sea_level: generator.settings.sea_level,
             vertical_step: vertical_step.max(1),
             tiles_since_reset: 0,
+            sampled_heights: FxHashMap::default(),
         }
     }
 
@@ -98,6 +103,7 @@ impl<'a> DensitySurfaceSampler<'a> {
         // its retained memory for long-distance exploration.
         if self.tiles_since_reset == CACHE_RESET_TILES {
             self.preliminary.clear_cached_heights();
+            self.sampled_heights.clear();
             self.tiles_since_reset = 0;
         }
         self.tiles_since_reset += 1;
@@ -112,9 +118,16 @@ impl<'a> DensitySurfaceSampler<'a> {
                 let bz = z0
                     .checked_add((z as i32) * i32::from(step))
                     .ok_or("z coordinate overflow")?;
-                heights.push(
-                    i16::try_from(self.estimate_height(bx, bz)).map_err(|_| "height overflow")?,
-                );
+                let height = match self.sampled_heights.get(&(bx, bz)) {
+                    Some(&height) => height,
+                    None => {
+                        let height = i16::try_from(self.estimate_height(bx, bz))
+                            .map_err(|_| "height overflow")?;
+                        self.sampled_heights.insert((bx, bz), height);
+                        height
+                    }
+                };
+                heights.push(height);
             }
         }
         HeightTile::new(chunk_x, chunk_z, step, heights).map_err(|_| "invalid height tile")
@@ -280,6 +293,32 @@ mod tests {
                 super::super::distant_batch::Unavailable::Stale
             )
         );
+    }
+
+    #[test]
+    fn shared_knots_are_evaluated_once_and_match_uncached_density() {
+        let generator = VanillaGenerator::new_with_settings(Seed(42), Dimension::OVERWORLD, None);
+        let mut sampler = DensitySurfaceSampler::new(&generator, 8);
+        let mut reference = DensitySurfaceSampler::new(&generator, 8);
+        for (x, z, step) in [(0, 0, 16), (1, 0, 16), (0, 1, 16), (1, 1, 16), (0, 0, 4)] {
+            let tile = sampler.sample_tile(x, z, step).unwrap();
+            let side = 16 / usize::from(step) + 1;
+            for iz in 0..side {
+                for ix in 0..side {
+                    let bx = x * 16 + ix as i32 * i32::from(step);
+                    let bz = z * 16 + iz as i32 * i32::from(step);
+                    assert_eq!(
+                        i32::from(tile.heights()[iz * side + ix]),
+                        reference.estimate_height(bx, bz)
+                    );
+                }
+            }
+        }
+        // 2x2 coarse tiles have 9 unique knots, the fine tile adds 21.
+        assert_eq!(sampler.sampled_heights.len(), 30);
+        sampler.tiles_since_reset = CACHE_RESET_TILES;
+        sampler.sample_tile(8, 8, 16).unwrap();
+        assert_eq!(sampler.sampled_heights.len(), 4);
     }
 
     #[test]
