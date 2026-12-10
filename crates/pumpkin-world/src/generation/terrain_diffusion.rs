@@ -7,7 +7,6 @@
 //! as 512 * 512 bytes indexing [`BIOMES`], both row by row along z.
 
 use std::collections::VecDeque;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -106,7 +105,8 @@ impl DiffusionTerrain {
 
     fn locate(&self, x: i32, z: i32) -> (Arc<Region>, usize) {
         let key = (x.div_euclid(REGION_BLOCKS), z.div_euclid(REGION_BLOCKS));
-        let index = (z.rem_euclid(REGION_BLOCKS) * REGION_BLOCKS + x.rem_euclid(REGION_BLOCKS)) as usize;
+        let index =
+            (z.rem_euclid(REGION_BLOCKS) * REGION_BLOCKS + x.rem_euclid(REGION_BLOCKS)) as usize;
         let mut cache = self
             .cache
             .lock()
@@ -127,7 +127,10 @@ impl DiffusionTerrain {
 
     /// Reads a region. Generating outside the pre-generated disc, or from a
     /// damaged file, fails the chunk loudly: there is no other terrain.
-    #[expect(clippy::panic, reason = "a terrain-diffusion world has no fallback terrain")]
+    #[expect(
+        clippy::panic,
+        reason = "a terrain-diffusion world has no fallback terrain"
+    )]
     fn read(&self, (rx, rz): (i32, i32)) -> Region {
         let path = self.dir.join(format!("r.{rx}.{rz}.tdr"));
         let bytes = std::fs::read(&path).unwrap_or_else(|error| {
@@ -148,10 +151,7 @@ impl DiffusionTerrain {
             bytes[4],
             self.scale
         );
-        let mut payload = Vec::with_capacity(3 * COLUMNS);
-        ruzstd::decoding::StreamingDecoder::new(&bytes[5..])
-            .unwrap_or_else(|error| panic!("{} is damaged: {error}", path.display()))
-            .read_to_end(&mut payload)
+        let payload = zrip::decompress_with_limit(&bytes[5..], 3 * COLUMNS)
             .unwrap_or_else(|error| panic!("{} is damaged: {error}", path.display()));
         assert!(payload.len() == 3 * COLUMNS, "{} is short", path.display());
         let top = payload[..2 * COLUMNS]
