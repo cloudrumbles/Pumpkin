@@ -330,6 +330,14 @@ impl<'w> ExplosionChunks<'w> {
 }
 
 impl BlockAccessor for ExplosionChunks<'_> {
+    fn min_build_y(&self) -> i32 {
+        self.world.dimension.min_y
+    }
+
+    fn build_height(&self) -> i32 {
+        self.world.dimension.height
+    }
+
     fn get_block(&self, position: &BlockPos) -> &'static Block {
         Block::from_state_id(self.state_id(position))
     }

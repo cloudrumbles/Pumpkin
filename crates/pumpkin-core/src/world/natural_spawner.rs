@@ -585,6 +585,14 @@ struct SpawnRegion<'a> {
 }
 
 impl BlockAccessor for SpawnRegion<'_> {
+    fn min_build_y(&self) -> i32 {
+        self.cache.min_build_y()
+    }
+
+    fn build_height(&self) -> i32 {
+        self.cache.build_height()
+    }
+
     fn get_block(&self, position: &BlockPos) -> &'static Block {
         BlockAccessor::get_block(self.cache, position)
     }
