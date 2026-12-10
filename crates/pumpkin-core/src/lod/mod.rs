@@ -417,7 +417,7 @@ impl Service {
         self.sessions.retain(|session| {
             let connected = match session.player.client.as_ref() {
                 ClientPlatform::Java(client) => !client.is_closed(),
-                ClientPlatform::Bedrock(_) => false,
+                ClientPlatform::Bedrock(_) | ClientPlatform::SimulatedPlayer(_) => false,
             };
             connected
                 && players
