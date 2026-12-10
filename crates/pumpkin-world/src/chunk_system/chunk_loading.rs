@@ -487,7 +487,7 @@ fn level_deltas_rebuild_pos_level() {
             loading.remove_ticket(pos.into(), level);
         }
         loading.send_change();
-        if let (Some((_, levels)), _) = channel.get() {
+        if let Some((_, levels)) = channel.get().level {
             sends += 1;
             for (pos, level) in levels {
                 if level >= ChunkLoading::MAX_LEVEL {
@@ -512,7 +512,7 @@ fn canceled_stage_changes_still_send_levels() {
     loading.add_ticket((0, 0).into(), ChunkLoading::FULL_CHUNK_LEVEL);
     loading.remove_ticket((0, 0).into(), ChunkLoading::FULL_CHUNK_LEVEL);
     loading.send_change();
-    let (Some((stages, levels)), _) = channel.get() else {
+    let Some((stages, levels)) = channel.get().level else {
         panic!("level writes were not sent");
     };
     assert!(stages.is_empty());
