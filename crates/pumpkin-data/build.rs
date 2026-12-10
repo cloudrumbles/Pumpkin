@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let datapack_dir = assets_dir.join("datapack");
     let mc_data_dir = datapack_dir.join("data").join("minecraft");
 
-    println!("cargo:rerun-if-changed={}", mc_data_dir.display());
+    // Creating the datapack must not invalidate the build that generated it.
     println!(
         "cargo:rerun-if-changed={}",
         assets_dir.join("conventional_tags").display()
@@ -96,7 +96,7 @@ fn ensure_datapack(assets_dir: &Path, version: &str) -> Result<(), Box<dyn std::
 }
 
 fn download_server_jar(version: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let client = reqwest::blocking::Client::builder()
         .user_agent("Pumpkin-Build/0.1.0")
         .build()?;

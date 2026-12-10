@@ -33,6 +33,37 @@ use super::{
 pub mod anvil;
 pub mod linear;
 pub mod pump;
+mod zstd;
+
+/// Root tags `internal_from_bytes` consumes or `internal_to_bytes` regenerates.
+/// Everything else a chunk carries is data this server does not model, and it
+/// rides through a load/save cycle untouched rather than being dropped.
+const MODELLED_ROOT_TAGS: &[&str] = &[
+    "DataVersion",
+    "xPos",
+    "yPos",
+    "zPos",
+    "Status",
+    "Heightmaps",
+    "sections",
+    "block_entities",
+    "block_ticks",
+    "fluid_ticks",
+    "isLightOn",
+    "InhabitedTime",
+    "PumpkinCustomData",
+    "BukkitValues",
+];
+
+fn preserved_root_tags(root_tag: &NbtCompound) -> NbtCompound {
+    let mut preserved = NbtCompound::new();
+    for (name, tag) in &root_tag.child_tags {
+        if !MODELLED_ROOT_TAGS.contains(&&**name) {
+            preserved.put(name, tag.clone());
+        }
+    }
+    preserved
+}
 
 impl SingleChunkDataSerializer for ChunkData {
     #[inline]
@@ -488,6 +519,8 @@ impl ChunkData {
             blending_data: None,
             inhabited_time: AtomicU64::new(root_tag.get_long("InhabitedTime").unwrap_or(0) as u64),
             custom_data: std::sync::Mutex::new(custom_data),
+            preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
+            structure_spawn_bounds: std::sync::OnceLock::new(),
         })
     }
 
@@ -536,6 +569,21 @@ impl ChunkData {
         let min_section_y = (self.section.min_y >> 4) as i8;
 
         let mut root_compound = NbtCompound::new();
+
+        // First, so that every tag this server does model overwrites whatever
+        // the chunk arrived with. Going the other way round would let a stale
+        // value survive any name missing from `MODELLED_ROOT_TAGS`, which is a
+        // worse failure than the dropped tags this exists to prevent.
+        {
+            let preserved = self
+                .preserved_tags
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (name, tag) in &preserved.child_tags {
+                root_compound.put(name, tag.clone());
+            }
+        }
+
         root_compound.put_int("DataVersion", WORLD_DATA_VERSION);
         root_compound.put_int("xPos", self.x);
         root_compound.put_int("zPos", self.z);
@@ -591,15 +639,12 @@ impl ChunkData {
                         format!("minecraft:{}", block.name)
                     };
                     comp.put_string("Name", name);
-                    if let Some(props) = block.properties(id) {
-                        let prop_vec = props.to_props();
-                        if !prop_vec.is_empty() {
-                            let mut props_comp = NbtCompound::new();
-                            for p in prop_vec {
-                                props_comp.put_string(p.key_str(), p.value_str().to_string());
-                            }
-                            comp.put_compound("Properties", props_comp);
+                    if !block.property_slots.is_empty() {
+                        let mut props_comp = NbtCompound::new();
+                        for p in block.property_values(id) {
+                            props_comp.put_string(p.key_str(), p.value_str().to_string());
                         }
+                        comp.put_compound("Properties", props_comp);
                     }
                     NbtTag::Compound(comp)
                 })
@@ -731,6 +776,10 @@ impl ChunkData {
             .custom_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let preserved_tags = self
+            .preserved_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let ws = heightmap_lock
             .world_surface
@@ -745,6 +794,7 @@ impl ChunkData {
             .as_deref()
             .filter(|a| a.len() == ChunkHeightmaps::longs(heightmap_lock.bits));
         let has_custom = !custom_data.is_empty();
+        let has_preserved = !preserved_tags.is_empty();
 
         let mut flags = u8::from(is_light_correct);
         if ws.is_some() {
@@ -761,6 +811,10 @@ impl ChunkData {
         }
         // Bits 5 and 6: heightmap bits per column, less 9.
         flags |= (heightmap_lock.bits - 9) << 5;
+        // Unmodeled Anvil root tags, so Anvil -> Pump -> Anvil keeps them.
+        if has_preserved {
+            flags |= 1 << 7;
+        }
 
         let status_u8 = match self.status {
             ChunkStatus::Empty => 0,
@@ -856,6 +910,13 @@ impl ChunkData {
 
         if has_custom {
             let bytes = pumpkin_nbt::Nbt::new(String::new(), custom_data.clone()).write_unnamed();
+            out.put_u32(bytes.len() as u32);
+            out.extend_from_slice(&bytes);
+        }
+
+        if has_preserved {
+            let bytes =
+                pumpkin_nbt::Nbt::new(String::new(), preserved_tags.clone()).write_unnamed();
             out.put_u32(bytes.len() as u32);
             out.extend_from_slice(&bytes);
         }
@@ -1113,17 +1174,17 @@ impl ChunkData {
             }
         }
 
-        let custom_data = if (flags & (1 << 4)) != 0 {
+        let read_nbt = |buf: &mut &[u8], what: &str| -> Result<NbtCompound, ChunkParsingError> {
             if buf.remaining() < 4 {
-                return Err(ChunkParsingError::ErrorDeserializingChunk(
-                    "Unexpected EOF reading custom data length".into(),
-                ));
+                return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                    "Unexpected EOF reading {what} length"
+                )));
             }
             let len = buf.get_u32() as usize;
             if buf.remaining() < len {
-                return Err(ChunkParsingError::ErrorDeserializingChunk(
-                    "Unexpected EOF reading custom data payload".into(),
-                ));
+                return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                    "Unexpected EOF reading {what} payload"
+                )));
             }
             let mut cursor = std::io::Cursor::new(&buf[..len]);
             let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
@@ -1131,7 +1192,16 @@ impl ChunkData {
                 .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?
                 .root_tag;
             buf.advance(len);
-            nbt
+            Ok(nbt)
+        };
+
+        let custom_data = if (flags & (1 << 4)) != 0 {
+            read_nbt(&mut buf, "custom data")?
+        } else {
+            NbtCompound::default()
+        };
+        let preserved_tags = if (flags & (1 << 7)) != 0 {
+            read_nbt(&mut buf, "preserved tags")?
         } else {
             NbtCompound::default()
         };
@@ -1151,6 +1221,8 @@ impl ChunkData {
             blending_data: None,
             inhabited_time: AtomicU64::new(inhabited_time),
             custom_data: std::sync::Mutex::new(custom_data),
+            preserved_tags: std::sync::Mutex::new(preserved_tags),
+            structure_spawn_bounds: std::sync::OnceLock::new(),
         })
     }
 
@@ -1691,6 +1763,131 @@ mod tests {
             pumpkin_data::biome::Biome::from_name("the_void")
                 .unwrap()
                 .id
+        );
+    }
+
+    /// A vanilla chunk carries tags this server has no field for. Dropping them
+    /// on save destroys map data: `structures` is what makes a village a
+    /// village to every structure-aware feature, and the generation-phase tags
+    /// decide what still has to happen to a chunk that is not finished yet.
+    #[test]
+    fn saving_keeps_the_top_level_tags_this_server_never_reads() {
+        use crate::chunk::ChunkData;
+        use pumpkin_util::math::vector2::Vector2;
+
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+
+        let mut structures = NbtCompound::new();
+        structures.put("starts", NbtTag::Compound(NbtCompound::new()));
+        structures.put("References", NbtTag::Compound(NbtCompound::new()));
+        nbt.root_tag.put("structures", NbtTag::Compound(structures));
+        nbt.root_tag.put(
+            "PostProcessing",
+            NbtTag::List(vec![NbtTag::List(Vec::new())]),
+        );
+        nbt.root_tag.put(
+            "carving_mask",
+            NbtTag::ByteArray(vec![1i8, 2, 3].into_boxed_slice()),
+        );
+        nbt.root_tag.put_long("LastUpdate", 1_287_805);
+
+        let written = nbt.root_tag.clone();
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        let saved = chunk.to_bytes().expect("chunk serializes");
+
+        let mut cursor = std::io::Cursor::new(saved.as_ref());
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        let reloaded = pumpkin_nbt::Nbt::read(&mut reader).expect("saved chunk parses");
+
+        for key in ["structures", "PostProcessing", "carving_mask", "LastUpdate"] {
+            assert_eq!(
+                reloaded.root_tag.get(key),
+                written.get(key),
+                "{key} did not survive the save"
+            );
+        }
+    }
+
+    /// `MODELLED_ROOT_TAGS` can fall behind the writer. When it does, the name
+    /// lands in the preserved bag as well, and the value the server computed
+    /// still has to be the one that reaches disk — a stale tag winning would be
+    /// a worse bug than the dropped tags this preservation exists to prevent.
+    #[test]
+    fn pump_heightmap_width_and_preserved_root_tags_are_independent() {
+        use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkSections};
+        use pumpkin_util::math::vector2::Vector2;
+
+        for height in [384usize, 464, 800, 1136, 2096] {
+            for preserve in [false, true] {
+                let mut chunk = ChunkData::empty(0, 0);
+                chunk.section = ChunkSections::new(height / 16, -64);
+                let mut map = ChunkHeightmaps::new(height);
+                let top = height as i32 - 65;
+                for x in 0..16 {
+                    for z in 0..16 {
+                        let y = if (x + z) % 2 == 0 { top } else { -65 };
+                        map.set(ChunkHeightmapType::WorldSurface, x, z, y, -64);
+                    }
+                }
+                let bits = map.bits;
+                *chunk.heightmap.lock().unwrap() = map;
+                if preserve {
+                    chunk
+                        .preserved_tags
+                        .lock()
+                        .unwrap()
+                        .put_long("LastUpdate", 1287805);
+                }
+                let bytes = chunk.internal_to_pump_bytes();
+                let flags = bytes[22];
+                assert_eq!(9 + ((flags >> 5) & 3), bits);
+                assert_eq!(flags & (1 << 7) != 0, preserve);
+                let decoded =
+                    ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).unwrap();
+                assert_eq!(decoded.section.count, height / 16);
+                let hm = decoded.heightmap.lock().unwrap();
+                assert_eq!(hm.bits, bits);
+                for x in 0..16 {
+                    for z in 0..16 {
+                        let y = if (x + z) % 2 == 0 { top } else { -65 };
+                        assert_eq!(hm.get(ChunkHeightmapType::WorldSurface, x, z, -64), y);
+                    }
+                }
+                assert_eq!(
+                    decoded
+                        .preserved_tags
+                        .lock()
+                        .unwrap()
+                        .get_long("LastUpdate"),
+                    preserve.then_some(1287805)
+                );
+                drop(hm);
+                assert_eq!(decoded.internal_to_pump_bytes(), bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn a_preserved_tag_never_shadows_one_this_server_owns() {
+        use crate::chunk::ChunkData;
+        use pumpkin_util::math::vector2::Vector2;
+
+        let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        chunk
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .put_int("DataVersion", 1);
+
+        let saved = chunk.to_bytes().expect("chunk serializes");
+        let mut cursor = std::io::Cursor::new(saved.as_ref());
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        let reloaded = pumpkin_nbt::Nbt::read(&mut reader).expect("saved chunk parses");
+
+        assert_eq!(
+            reloaded.root_tag.get_int("DataVersion"),
+            Some(WORLD_DATA_VERSION)
         );
     }
 }

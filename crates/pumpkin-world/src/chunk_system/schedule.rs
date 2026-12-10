@@ -14,6 +14,7 @@ use crate::level::{Level, LoadedChunkChange, SyncChunk};
 use dashmap::DashMap;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_util::math::vector2::Vector2;
+use rustc_hash::FxBuildHasher;
 use slotmap::Key;
 use std::cmp::{Ordering, max};
 use std::collections::{BinaryHeap, HashMap};
@@ -21,8 +22,12 @@ use std::mem::swap;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, error, info, trace, warn};
+
+/// Minimum time between the dependency garbage collections that level changes cause. Level
+/// changes arrive per ticket change, so this batches them to one tick.
+const DEPENDENCY_GC_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Lower runs sooner. Background work ranks after every foreground task;
 /// within a kind, tasks rank by effective level, then later stage, then
@@ -200,7 +205,7 @@ pub struct GenerationSchedule {
     priorities: Priorities,
     send_level: Arc<LevelChannel>,
 
-    public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk>>,
+    public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
@@ -223,6 +228,9 @@ pub struct GenerationSchedule {
     /// occupation allows only one task per position at a time.
     in_flight: HashMapType<ChunkPos, InFlight>,
     queue_dirty: bool,
+    /// A level change lowered a target stage, so some dependencies may no longer be needed.
+    dependency_gc_pending: bool,
+    last_dependency_gc: Instant,
     recv_chunk: crossbeam::channel::Receiver<(ChunkPos, RecvChunk)>,
     io_read: tokio::sync::mpsc::Sender<Vec<ChunkPos>>,
     io_write: tokio::sync::mpsc::Sender<Vec<(ChunkPos, Chunk)>>,
@@ -332,6 +340,8 @@ impl GenerationSchedule {
                     max_background,
                     in_flight: HashMapType::default(),
                     queue_dirty: false,
+                    dependency_gc_pending: false,
+                    last_dependency_gc: Instant::now(),
                     recv_chunk,
                     io_read: send_read_io,
                     io_write: send_write_io,
@@ -741,7 +751,14 @@ impl GenerationSchedule {
         let Some((changes, level)) = update.level else {
             return false;
         };
-        self.priorities.level = level;
+        for (pos, level) in level {
+            if level >= ChunkLoading::MAX_LEVEL {
+                self.priorities.level.remove(&pos);
+            } else {
+                self.priorities.level.insert(pos, level);
+            }
+        }
+        self.queue_dirty = true;
         let mut worklist: std::collections::VecDeque<(ChunkPos, StagedChunkEnum, NodeKey)> =
             std::collections::VecDeque::new();
 
@@ -759,6 +776,9 @@ impl GenerationSchedule {
             );
             let mut holder = self.chunk_map.remove(&pos).unwrap_or_default();
             debug_assert_eq!(holder.target_stage, old_stage);
+            if new_stage < old_stage {
+                self.dependency_gc_pending = true;
+            }
             holder.target_stage = new_stage;
 
             // Effective target is what we actually need to schedule tasks up to.
@@ -947,8 +967,12 @@ impl GenerationSchedule {
             holder.dependency_stage = new_dependency;
 
             let effective_target = holder.target_stage.max(new_dependency);
-            for i in (effective_target as usize + 1)..StagedChunkEnum::COUNT {
-                let task = holder.tasks[i];
+            for (i, &task) in holder
+                .tasks
+                .iter()
+                .enumerate()
+                .skip(effective_target as usize + 1)
+            {
                 if !task.is_null() {
                     nodes_to_drop.push((*pos, i, task));
                 }
@@ -996,6 +1020,8 @@ impl GenerationSchedule {
     }
 
     fn garbage_collect_dependencies(&mut self) {
+        self.dependency_gc_pending = false;
+        self.last_dependency_gc = Instant::now();
         self.recompute_dependency_stages();
 
         // Garbage collect stranded dependencies and empty holders
@@ -1283,11 +1309,11 @@ impl GenerationSchedule {
         // A neighboring generation cache may already have advanced this holder past the
         // returning task's stage. Drop every scheduled task satisfied by the returned data,
         // including that task's stale in-flight node.
-        for task_idx in (StagedChunkEnum::None as usize + 1)..=(stage as usize) {
-            if !holder.tasks[task_idx].is_null() {
-                self.waiting_for_chunks.remove(&holder.tasks[task_idx]);
-                self.drop_node(holder.tasks[task_idx]);
-                holder.tasks[task_idx] = NodeKey::null();
+        for task in &mut holder.tasks[(StagedChunkEnum::None as usize + 1)..=(stage as usize)] {
+            if !task.is_null() {
+                self.waiting_for_chunks.remove(task);
+                self.drop_node(*task);
+                *task = NodeKey::null();
             }
         }
     }
@@ -1552,6 +1578,11 @@ impl GenerationSchedule {
 
             // 1. Get latest world state (player moves, etc)
             if self.resort_work(self.send_level.get()) {
+                self.check_waiting_tasks();
+            }
+            if self.dependency_gc_pending
+                && self.last_dependency_gc.elapsed() >= DEPENDENCY_GC_INTERVAL
+            {
                 self.garbage_collect_dependencies();
                 self.check_waiting_tasks();
             }
@@ -1586,7 +1617,6 @@ impl GenerationSchedule {
                 while let Ok((pos, data)) = self.recv_chunk.try_recv() {
                     self.receive_chunk(pos, data);
                     if self.resort_work(self.send_level.get()) {
-                        self.garbage_collect_dependencies();
                         self.check_waiting_tasks();
                         self.queue_dirty = true;
                         break 'out2;
@@ -1666,8 +1696,10 @@ impl GenerationSchedule {
                             StagedChunkEnum::None,
                         ));
                         let effective_target = holder.target_stage.max(holder.dependency_stage);
-                        for i in (holder.current_stage as usize + 1)..=(effective_target as usize) {
-                            self.graph.add_edge(occupy, holder.tasks[i]);
+                        for &task in &holder.tasks
+                            [(holder.current_stage as usize + 1)..=(effective_target as usize)]
+                        {
+                            self.graph.add_edge(occupy, task);
                         }
                         holder.occupied = occupy;
 
@@ -1836,14 +1868,12 @@ impl GenerationSchedule {
                         Ok((pos, data)) => {
                             self.receive_chunk(pos, data);
                             if self.resort_work(self.send_level.get()) {
-                                self.garbage_collect_dependencies();
                                 self.check_waiting_tasks();
                             }
                         }
                         Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
                             // Periodically check LevelChannel for new requests
                             if self.resort_work(self.send_level.get()) {
-                                self.garbage_collect_dependencies();
                                 self.check_waiting_tasks();
                             }
                         }
@@ -1851,6 +1881,9 @@ impl GenerationSchedule {
                     }
                 } else {
                     // No tasks in flight, check for any unblocked waiting tasks or stranded ready tasks
+                    if self.dependency_gc_pending {
+                        self.garbage_collect_dependencies();
+                    }
                     self.check_waiting_tasks();
                     let restored = if self.queue.is_empty() {
                         Self::restore_ready_tasks(
@@ -1878,7 +1911,6 @@ impl GenerationSchedule {
                     debug_assert!(self.debug_check());
                     debug_assert_eq!(self.running(), 0);
                     if self.resort_work(self.send_level.wait_and_get(level)) {
-                        self.garbage_collect_dependencies();
                         self.check_waiting_tasks();
                     }
                 }
@@ -1893,13 +1925,11 @@ impl GenerationSchedule {
                     Ok((pos, data)) => {
                         self.receive_chunk(pos, data);
                         if self.resort_work(self.send_level.get()) {
-                            self.garbage_collect_dependencies();
                             self.check_waiting_tasks();
                         }
                     }
                     Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
                         if self.resort_work(self.send_level.get()) {
-                            self.garbage_collect_dependencies();
                             self.check_waiting_tasks();
                         }
                     }
