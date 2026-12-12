@@ -1,5 +1,7 @@
 pub const REQUEST: &str = "ironore:lod_region_request";
 pub const RESPONSE: &str = "ironore:lod_region_batch";
+pub const SCOPE_REQUEST: &str = "ironore:lod_region_scope";
+pub const SCOPE_RESPONSE: &str = "ironore:lod_region_identity";
 pub const VERSION: u8 = 1;
 pub const MAX_REGIONS: usize = 256;
 pub const MAX_PLAN_REGIONS: usize = 16_384;

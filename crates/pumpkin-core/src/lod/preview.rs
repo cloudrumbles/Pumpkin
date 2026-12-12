@@ -45,13 +45,33 @@ fn build_fingerprint() -> Result<[u8; 32], String> {
 }
 
 pub(super) fn receive_scope(player: &Arc<Player>, data: &[u8]) {
+    receive_scope_on(
+        player,
+        data,
+        distant_batch::SCOPE_REQUEST,
+        distant_batch::SCOPE_RESPONSE,
+    );
+}
+
+pub(super) fn receive_region_scope(player: &Arc<Player>, data: &[u8]) {
+    receive_scope_on(
+        player,
+        data,
+        distant_region::SCOPE_REQUEST,
+        distant_region::SCOPE_RESPONSE,
+    );
+}
+
+fn receive_scope_on(
+    player: &Arc<Player>,
+    data: &[u8],
+    request_channel: &'static str,
+    response_channel: &'static str,
+) {
     let epoch = match distant_batch::decode_scope_request(data) {
         Ok(epoch) => epoch,
         Err(error) => {
-            super::disconnect(
-                player,
-                &format!("{}: {error}", distant_batch::SCOPE_REQUEST),
-            );
+            super::disconnect(player, &format!("{request_channel}: {error}"));
             return;
         }
     };
@@ -87,7 +107,7 @@ pub(super) fn receive_scope(player: &Arc<Player>, data: &[u8]) {
         {
             client
                 .enqueue_client_packet(&CCustomPayload::new(
-                    distant_batch::SCOPE_RESPONSE,
+                    response_channel,
                     &ScopeResponse { epoch, scope }.encode(),
                 ))
                 .await;
