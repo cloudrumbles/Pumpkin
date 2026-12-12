@@ -8,6 +8,7 @@ pub mod carver;
 pub mod coarse_surface;
 pub mod density_surface;
 pub mod distant_batch;
+pub mod distant_region;
 pub mod distant_tile;
 pub mod feature;
 mod feature_order;
