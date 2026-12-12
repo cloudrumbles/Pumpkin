@@ -19,6 +19,9 @@ artifacts.
 
 - Persist runtime clock values through save, shutdown, unload and restart.
 - Ignore superseded teleport acknowledgements while retaining the current request.
+- Update the player's chunk tracking when the server teleports them, as vanilla's
+  `ChunkMap.move` does, so a `/tp` sends the destination's chunks and view center
+  even if the player then stands still.
 - Remove both live and serialized block-entity records when a container is removed.
 - Read and save `NoGravity`, and honor `NoAI` for bat and generic mob decisions.
 - Parse namespaced function IDs and validated block-state properties for

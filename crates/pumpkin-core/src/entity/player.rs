@@ -4778,6 +4778,9 @@ impl Player {
                 self.send_bedrock_teleport(client);
             }
         }
+        if let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) {
+            crate::world::chunker::update_position(&player);
+        }
     }
 
     /// `MovePlayer` at the current position and rotation, for the own client and watchers
