@@ -5371,6 +5371,9 @@ impl Player {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
         }
+        if let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) {
+            crate::world::chunker::update_position(&player);
+        }
     }
 
     /// `MovePlayer` at the current position and rotation, for the own client and watchers
