@@ -9,8 +9,8 @@
 
 mod disc;
 mod known;
-mod protocol;
 mod preview;
+mod protocol;
 mod window;
 
 use std::collections::VecDeque;
@@ -109,6 +109,10 @@ impl LodService {
 pub fn receive_payload(player: &Arc<Player>, channel: &str, data: &[u8]) -> bool {
     if channel == pumpkin_world::generation::distant_batch::SCOPE_REQUEST {
         preview::receive_scope(player, data);
+        return true;
+    }
+    if channel == pumpkin_world::generation::distant_region::REQUEST {
+        preview::receive_regions(player, data);
         return true;
     }
     if channel == pumpkin_world::generation::distant_batch::REQUEST {
@@ -235,9 +239,7 @@ impl Session {
     /// Returns whether the client has acknowledged the chunk at `pos` at
     /// `sequence` or later, or had it before.
     fn has(&self, pos: ChunkPos, sequence: i64) -> bool {
-        self.delivered
-            .get(&pos)
-            .is_some_and(|&had| had >= sequence)
+        self.delivered.get(&pos).is_some_and(|&had| had >= sequence)
             && !self.unacknowledged_set.contains(&pos)
     }
 
@@ -379,7 +381,8 @@ impl Service {
                     return;
                 }
                 let id = player.gameprofile.id;
-                self.sessions.retain(|session| session.player.gameprofile.id != id);
+                self.sessions
+                    .retain(|session| session.player.gameprofile.id != id);
                 self.sessions.push(Session::new(player, request));
             }
             Message::Ack { player, applied } => {
@@ -409,7 +412,8 @@ impl Service {
         self.issue_reads();
         self.send_ready().await;
         self.send_progress().await;
-        self.rate.maybe_log(world, &self.sessions, self.tickets.len());
+        self.rate
+            .maybe_log(world, &self.sessions, self.tickets.len());
     }
 
     fn retire_sessions(&mut self, world: &World) {
@@ -472,7 +476,10 @@ impl Service {
                 payload: payload.into(),
             }),
             Err(error) => {
-                error!("Could not encode chunk {pos:?} for {}: {error}", protocol::CHUNK);
+                error!(
+                    "Could not encode chunk {pos:?} for {}: {error}",
+                    protocol::CHUNK
+                );
                 crate::stop_server();
             }
         }
@@ -515,9 +522,7 @@ impl Service {
                 && session.pending.len() + session.ready.len() < LOOKAHEAD
             {
                 let (dx, dz) = offsets[session.scan];
-                let pos = session
-                    .centre
-                    .add_raw(i32::from(dx), i32::from(dz));
+                let pos = session.centre.add_raw(i32::from(dx), i32::from(dz));
                 session.scan += 1;
                 looked += 1;
                 if session.delivered.contains_key(&pos) || session.pending.contains(&pos) {
@@ -695,20 +700,19 @@ impl Service {
                 let mut generated = 0;
                 let mut nearest_missing: Option<u32> = None;
                 let centre = session.centre;
-                let last_sequence =
-                    journal.for_each_within(centre, session.radius, |pos, _| {
-                        generated += 1;
-                        // A chunk re-saved after it went out still counts:
-                        // the client follows its changes on the vanilla
-                        // packets while it is loaded near the player, so
-                        // only a chunk never acknowledged holds the disc in.
-                        if !session.delivered.contains_key(&pos)
-                            || session.unacknowledged_set.contains(&pos)
-                        {
-                            let ring = disc::ring_of(pos.x - centre.x, pos.y - centre.y);
-                            nearest_missing = Some(nearest_missing.map_or(ring, |near| near.min(ring)));
-                        }
-                    });
+                let last_sequence = journal.for_each_within(centre, session.radius, |pos, _| {
+                    generated += 1;
+                    // A chunk re-saved after it went out still counts:
+                    // the client follows its changes on the vanilla
+                    // packets while it is loaded near the player, so
+                    // only a chunk never acknowledged holds the disc in.
+                    if !session.delivered.contains_key(&pos)
+                        || session.unacknowledged_set.contains(&pos)
+                    {
+                        let ring = disc::ring_of(pos.x - centre.x, pos.y - centre.y);
+                        nearest_missing = Some(nearest_missing.map_or(ring, |near| near.min(ring)));
+                    }
+                });
                 session.generated_in_disc = generated;
                 session.complete_through = last_sequence;
                 session.complete_radius = known::complete_radius(nearest_missing, session.radius);

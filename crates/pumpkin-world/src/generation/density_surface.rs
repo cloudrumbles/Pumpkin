@@ -13,6 +13,7 @@ use pumpkin_util::math::vector3::Vector3;
 use rustc_hash::FxHashMap;
 
 use super::coarse_surface::HeightTile;
+use super::distant_region;
 
 /// Samples the same seeded final-density router used for chunk generation,
 /// without instantiating a `ProtoChunk` or running biome, feature and light stages.
@@ -99,14 +100,7 @@ impl<'a> DensitySurfaceSampler<'a> {
             4 | 8 | 16 => 16 / usize::from(step) + 1,
             _ => return Err("invalid step"),
         };
-        // The preliminary surface estimator caches quart coordinates. Bound
-        // its retained memory for long-distance exploration.
-        if self.tiles_since_reset == CACHE_RESET_TILES {
-            self.preliminary.clear_cached_heights();
-            self.sampled_heights.clear();
-            self.tiles_since_reset = 0;
-        }
-        self.tiles_since_reset += 1;
+        self.begin_tile();
         let x0 = chunk_x.checked_mul(16).ok_or("x coordinate overflow")?;
         let z0 = chunk_z.checked_mul(16).ok_or("z coordinate overflow")?;
         let mut heights = Vec::with_capacity(side * side);
@@ -118,19 +112,41 @@ impl<'a> DensitySurfaceSampler<'a> {
                 let bz = z0
                     .checked_add((z as i32) * i32::from(step))
                     .ok_or("z coordinate overflow")?;
-                let height = match self.sampled_heights.get(&(bx, bz)) {
-                    Some(&height) => height,
-                    None => {
-                        let height = i16::try_from(self.estimate_height(bx, bz))
-                            .map_err(|_| "height overflow")?;
-                        self.sampled_heights.insert((bx, bz), height);
-                        height
-                    }
-                };
-                heights.push(height);
+                heights.push(self.cached_height(bx, bz)?);
             }
         }
         HeightTile::new(chunk_x, chunk_z, step, heights).map_err(|_| "invalid height tile")
+    }
+
+    fn begin_tile(&mut self) {
+        if self.tiles_since_reset == CACHE_RESET_TILES {
+            self.preliminary.clear_cached_heights();
+            self.sampled_heights.clear();
+            self.tiles_since_reset = 0;
+        }
+        self.tiles_since_reset += 1;
+    }
+
+    fn cached_height(&mut self, x: i32, z: i32) -> Result<i16, &'static str> {
+        if let Some(&height) = self.sampled_heights.get(&(x, z)) {
+            return Ok(height);
+        }
+        let height = i16::try_from(self.estimate_height(x, z)).map_err(|_| "height overflow")?;
+        self.sampled_heights.insert((x, z), height);
+        Ok(height)
+    }
+
+    pub fn sample_region(
+        &mut self,
+        spec: distant_region::RegionSpec,
+    ) -> Result<distant_region::RegionTile, &'static str> {
+        self.begin_tile();
+        let mut heights = [0; distant_region::KNOTS];
+        for (i, height) in heights.iter_mut().enumerate() {
+            let (x, z) = spec.knot(i).ok_or("invalid region knot")?;
+            *height = self.cached_height(x, z)?;
+        }
+        Ok(distant_region::RegionTile::new(spec, heights))
     }
 }
 
@@ -206,12 +222,94 @@ pub fn sample_batch(
     }
 }
 
+pub fn sample_regions(
+    generator: &super::generator::WorldGenerator,
+    request: &distant_region::Request,
+    build: [u8; 32],
+) -> distant_region::Response {
+    use distant_region::{Response, Unavailable};
+    let Some(scope) = preview_scope(generator, build) else {
+        return Response::unavailable(request, Unavailable::Unsupported);
+    };
+    if request.scope() != scope {
+        return Response::unavailable(request, Unavailable::Stale);
+    }
+    let Some(generator) = supported_noise(generator) else {
+        return Response::unavailable(request, Unavailable::Unsupported);
+    };
+    let mut sampler = DensitySurfaceSampler::new(generator, 8);
+    let tiles = request
+        .regions()
+        .iter()
+        .map(|&spec| sampler.sample_region(spec))
+        .collect::<Result<Vec<_>, _>>();
+    match tiles {
+        Ok(tiles) => Response::ready(request, tiles)
+            .unwrap_or_else(|_| Response::unavailable(request, Unavailable::Failed)),
+        Err(_) => Response::unavailable(request, Unavailable::Failed),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::generation::generator::VanillaGenerator;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::world_seed::Seed;
+
+    #[test]
+    fn spatial_regions_match_native_density_at_exact_knots() {
+        use crate::generation::generator::WorldGenerator;
+        use distant_region::{RegionSpec, Request, Response, Unavailable};
+        let world = WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
+            Seed(42),
+            Dimension::OVERWORLD,
+            None,
+        )));
+        let request = Request::new(
+            1,
+            1,
+            preview_scope(&world, [1; 32]).unwrap(),
+            vec![
+                RegionSpec::new(-32, 0, 32).unwrap(),
+                RegionSpec::new(0, 0, 16).unwrap(),
+                RegionSpec::new(16, 0, 1).unwrap(),
+            ],
+        )
+        .unwrap();
+        let response = sample_regions(&world, &request, [1; 32]);
+        assert!(response.validate_for(&request).is_ok());
+        let tiles = response.result().as_ref().unwrap();
+        let WorldGenerator::Noise(native) = &world else {
+            unreachable!()
+        };
+        let mut reference = DensitySurfaceSampler::new(native, 8);
+        for tile in tiles {
+            for (i, &height) in tile.heights().iter().enumerate() {
+                let (x, z) = tile.spec.knot(i).unwrap();
+                assert_eq!(i32::from(height), reference.estimate_height(x, z));
+            }
+        }
+        assert_eq!(tiles[0].heights()[4], tiles[1].heights()[0]);
+        assert_eq!(tiles[0].heights()[9], tiles[1].heights()[10]);
+        assert_eq!(
+            tiles[2].heights().as_slice(),
+            reference.sample_tile(16, 0, 4).unwrap().heights()
+        );
+        assert_eq!(
+            sample_regions(&world, &request, [2; 32]),
+            Response::unavailable(&request, Unavailable::Stale)
+        );
+        let nether = WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
+            Seed(42),
+            Dimension::THE_NETHER,
+            None,
+        )));
+        assert_eq!(
+            sample_regions(&nether, &request, [1; 32]),
+            Response::unavailable(&request, Unavailable::Unsupported)
+        );
+    }
 
     #[test]
     fn pull_batch_samples_native_density_and_rejects_other_dimensions() {
