@@ -1,6 +1,5 @@
 use std::{
     fs::{File, OpenOptions},
-    io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -8,12 +7,9 @@ use std::{
 use bytes::{Buf, BufMut, Bytes};
 use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::FxHashMap;
-use ruzstd::{
-    decoding::StreamingDecoder,
-    encoding::{CompressionLevel, compress_to_vec},
-};
 use tracing::warn;
 use xxhash_rust::xxh64::xxh64;
+use zstd::bulk;
 
 use crate::chunk::{
     ChunkReadingError, ChunkSerializingError, ChunkWritingError,
@@ -41,6 +37,8 @@ const SECTOR_BYTES: usize = 256;
 /// entries (8192 bytes).
 const HEADER_SECTORS: u32 = 33;
 const HEADER_BYTES: usize = HEADER_SECTORS as usize * SECTOR_BYTES;
+
+pub(super) const FASTEST_ZSTD_LEVEL: i32 = 1;
 
 const fn sector_count(byte_len: u32) -> u32 {
     byte_len.div_ceil(SECTOR_BYTES as u32)
@@ -316,11 +314,7 @@ impl RegionFile for PumpFile {
             )));
         }
 
-        let mut decoder = StreamingDecoder::new(&raw[CHUNK_FRAME_HEADER_BYTES..])
-            .map_err(|e| ChunkReadingError::IoError(std::io::Error::other(e.to_string())))?;
-        let mut decompressed = Vec::with_capacity(uncompressed_len);
-        decoder
-            .read_to_end(&mut decompressed)
+        let decompressed = bulk::decompress(&raw[CHUNK_FRAME_HEADER_BYTES..], uncompressed_len)
             .map_err(ChunkReadingError::IoError)?;
         if decompressed.len() != uncompressed_len || xxh64(&decompressed, 0) != expected_checksum {
             return Err(ChunkReadingError::IoError(std::io::Error::new(
@@ -339,7 +333,8 @@ impl RegionFile for PumpFile {
             ))
         })?;
         let checksum = xxh64(&nbt, 0);
-        let compressed = compress_to_vec(&nbt[..], CompressionLevel::Fastest);
+        let compressed =
+            bulk::compress(&nbt, FASTEST_ZSTD_LEVEL).map_err(ChunkWritingError::IoError)?;
         let mut out = Vec::with_capacity(CHUNK_FRAME_HEADER_BYTES + compressed.len());
         out.put_u32(uncompressed_len);
         out.put_u64(checksum);

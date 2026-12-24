@@ -3404,7 +3404,6 @@ dependencies = [
  "rand 0.10.3",
  "rayon",
  "rustc-hash",
- "ruzstd",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -3416,6 +3415,7 @@ dependencies = [
  "tracing",
  "uuid",
  "xxhash-rust",
+ "zstd",
 ]
 
 [[package]]
@@ -4143,12 +4143,6 @@ dependencies = [
  "utf8parse",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "ruzstd"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "same-file"
