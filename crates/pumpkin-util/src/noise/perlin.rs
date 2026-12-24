@@ -3,6 +3,9 @@ use crate::{
     random::{RandomDeriverImpl, RandomImpl},
 };
 
+use super::perlin_avx2::{
+    AxisTerms, BLOCK, HeightTerms, LANES, PERMUTATION_PAD, Permutations, add_columns,
+};
 use super::volume::DensityVolume;
 use crate::math::smoothstep;
 
@@ -34,6 +37,7 @@ const TARGET_DEVIATION: f64 = 0.333_333_333_333_333_3;
 const INPUT_FACTOR: f64 = 1.018_126_888_217_522_7;
 const PERSISTENCE: f64 = 0.5;
 const LACUNARITY: f64 = 2.0;
+const SHORTEST_VECTOR_COLUMN: usize = 4;
 
 pub trait Noise {
     fn get(&self, x: f64, y: f64, z: f64) -> f32;
@@ -71,7 +75,7 @@ pub fn wrap(x: f64) -> f64 {
 
 #[derive(Clone)]
 pub struct PerlinNoise {
-    perms: [u8; 256],
+    perms: Permutations,
     pub offset_x: f64,
     pub offset_y: f64,
     pub offset_z: f64,
@@ -149,8 +153,10 @@ impl PerlinNoise {
             let offset = random.next_bounded_i32((256 - i) as i32) as usize;
             perms.swap(i, offset + i);
         }
+        let mut padded = [0u8; 256 + PERMUTATION_PAD];
+        padded[PERMUTATION_PAD..].copy_from_slice(&perms);
         Self {
-            perms,
+            perms: padded,
             offset_x,
             offset_y,
             offset_z,
@@ -159,7 +165,7 @@ impl PerlinNoise {
 
     #[inline]
     fn permute(&self, x: i32) -> i32 {
-        i32::from(self.perms[(x & 0xFF) as usize])
+        i32::from(self.perms[(x & 0xFF) as usize + PERMUTATION_PAD])
     }
 
     #[inline]
@@ -235,6 +241,52 @@ impl PerlinNoise {
         )
     }
 
+    fn axis(block: i32, scale: f64, offset: f64) -> AxisTerms {
+        let position = wrap(f64::from(block) * scale) + offset;
+        let floor = position.floor() as i32;
+        let relative = (position - f64::from(floor)) as f32;
+        AxisTerms {
+            floor,
+            relative,
+            alpha: smoothstep(relative),
+        }
+    }
+
+    fn add_columns(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        amplitude: f32,
+        height: impl Fn(i32) -> AxisTerms,
+    ) {
+        let xs: Vec<AxisTerms> = (0..volume.size_x)
+            .map(|index| Self::axis(volume.block_x(index), xz_scale, self.offset_x))
+            .collect();
+        let zs: Vec<AxisTerms> = (0..volume.size_z)
+            .map(|index| Self::axis(volume.block_z(index), xz_scale, self.offset_z))
+            .collect();
+        let mut heights = HeightTerms::new();
+        for start in (0..volume.size_y).step_by(BLOCK) {
+            let len = BLOCK.min(volume.size_y - start);
+            for lane in 0..len.next_multiple_of(LANES) {
+                let terms = height(volume.block_y(start + lane));
+                heights.floor[lane] = terms.floor;
+                heights.relative[lane] = terms.relative;
+                heights.alpha[lane] = terms.alpha;
+            }
+            heights.len = len;
+            add_columns(
+                &self.perms,
+                &mut buffer[start..],
+                volume.size_y,
+                [&xs, &zs],
+                &heights,
+                amplitude,
+            );
+        }
+    }
+
     #[expect(clippy::too_many_arguments)]
     fn corners(
         &self,
@@ -294,6 +346,25 @@ impl Noise for PerlinNoise {
     }
 
     fn add_to_volume(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        y_scale: f64,
+        amplitude: f32,
+    ) {
+        if y_scale == 0.0 || volume.size_y < SHORTEST_VECTOR_COLUMN {
+            self.add_to_volume_scalar(buffer, volume, xz_scale, y_scale, amplitude);
+        } else {
+            self.add_columns(buffer, volume, xz_scale, amplitude, |block_y| {
+                Self::axis(block_y, y_scale, self.offset_y)
+            });
+        }
+    }
+}
+
+impl PerlinNoise {
+    fn add_to_volume_scalar(
         &self,
         buffer: &mut [f32],
         volume: &DensityVolume,
@@ -427,6 +498,34 @@ impl Noise for SmearedPerlinNoise {
     }
 
     fn add_to_volume(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        y_scale: f64,
+        amplitude: f32,
+    ) {
+        if volume.size_y < SHORTEST_VECTOR_COLUMN {
+            self.add_to_volume_scalar(buffer, volume, xz_scale, y_scale, amplitude);
+        } else {
+            self.noise
+                .add_columns(buffer, volume, xz_scale, amplitude, |block_y| {
+                    let original_y = f64::from(block_y) * y_scale;
+                    let y = wrap(original_y) + self.noise.offset_y;
+                    let floor = y.floor() as i32;
+                    let relative = y - f64::from(floor);
+                    AxisTerms {
+                        floor,
+                        relative: (relative - self.compute_fudge_y(original_y, relative)) as f32,
+                        alpha: smoothstep(relative as f32),
+                    }
+                });
+        }
+    }
+}
+
+impl SmearedPerlinNoise {
+    fn add_to_volume_scalar(
         &self,
         buffer: &mut [f32],
         volume: &DensityVolume,
@@ -759,5 +858,80 @@ impl Noise for NormalNoise {
     ) {
         self.stack
             .add_to_volume(buffer, volume, xz_scale, y_scale, amplitude);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DensityVolume, Noise, PerlinNoise, SmearedPerlinNoise};
+    use crate::random::xoroshiro128::Xoroshiro;
+
+    const SCALES: [(f64, f64); 7] = [
+        (0.25, 0.125),
+        (0.005_347_7, 0.005_347_7),
+        (684.412, 684.412),
+        (171.103, 85.551_5),
+        (1.0, 1.5),
+        (0.000_1, 0.000_1),
+        (3.7, 0.0),
+    ];
+
+    fn volumes() -> Vec<DensityVolume> {
+        let mut volumes = Vec::new();
+        for (x, z) in [(0, 0), (-752, 864), (29_999_968, -29_999_984)] {
+            volumes.push(DensityVolume::new(5, 49, 5, x, -64, z, 4, 8, 4));
+            volumes.push(DensityVolume::with_block_step(3, 384, 2, x, -64, z));
+            for size_y in [4, 7, 8, 9, 63, 64, 65] {
+                volumes.push(DensityVolume::new(2, size_y, 3, x, -61, z, 4, 3, 4));
+            }
+        }
+        volumes
+    }
+
+    fn assert_same_bits(
+        vectorised: impl Fn(&mut [f32], &DensityVolume, f64, f64, f32),
+        scalar: impl Fn(&mut [f32], &DensityVolume, f64, f64, f32),
+    ) {
+        for volume in volumes() {
+            for (xz_scale, y_scale) in SCALES {
+                let mut actual: Vec<f32> = (0..volume.size()).map(|i| i as f32 * 0.01).collect();
+                let mut expected = actual.clone();
+                vectorised(&mut actual, &volume, xz_scale, y_scale, 0.37);
+                scalar(&mut expected, &volume, xz_scale, y_scale, 0.37);
+                let actual: Vec<u32> = actual.iter().map(|v| v.to_bits()).collect();
+                let expected: Vec<u32> = expected.iter().map(|v| v.to_bits()).collect();
+                assert!(actual == expected, "{volume:?} at {xz_scale}, {y_scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn vector_columns_match_scalar_perlin() {
+        for seed in 0..8 {
+            let noise = PerlinNoise::new(&mut Xoroshiro::from_seed(seed));
+            assert_same_bits(
+                |buffer, volume, xz, y, amplitude| {
+                    noise.add_to_volume(buffer, volume, xz, y, amplitude);
+                },
+                |buffer, volume, xz, y, amplitude| {
+                    noise.add_to_volume_scalar(buffer, volume, xz, y, amplitude);
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn vector_columns_match_scalar_smeared_perlin() {
+        for seed in 0..8 {
+            let noise = SmearedPerlinNoise::new(&mut Xoroshiro::from_seed(seed), 1368.824);
+            assert_same_bits(
+                |buffer, volume, xz, y, amplitude| {
+                    noise.add_to_volume(buffer, volume, xz, y, amplitude);
+                },
+                |buffer, volume, xz, y, amplitude| {
+                    noise.add_to_volume_scalar(buffer, volume, xz, y, amplitude);
+                },
+            );
+        }
     }
 }

@@ -1,4 +1,5 @@
 pub mod perlin;
+mod perlin_avx2;
 pub mod simplex;
 pub mod volume;
 
