@@ -54,6 +54,7 @@ class ProgressReport:
     centre_x: int
     centre_z: int
     complete_through: int
+    complete_radius: int
 
 
 @dataclass
@@ -63,6 +64,29 @@ class Received:
     duplicates: int = 0
     progress: list[ProgressReport] = field(default_factory=list)
     max_unacknowledged: int = 0
+
+
+def read_progress(data: bytes) -> ProgressReport:
+    total, used = decode_varint_bytes(data)
+    data = data[used:]
+    generated, used = decode_varint_bytes(data)
+    data = data[used:]
+    sent, used = decode_varint_bytes(data)
+    data = data[used:]
+    centre_x, centre_z, complete_through = struct.unpack_from(">iiq", data)
+    data = data[struct.calcsize(">iiq") :]
+    complete_radius, used = decode_varint_bytes(data)
+    if len(data) != used:
+        raise QualificationError(f"{PROGRESS} has {len(data) - used} bytes left over")
+    return ProgressReport(
+        total,
+        generated,
+        sent,
+        centre_x,
+        centre_z,
+        complete_through,
+        complete_radius,
+    )
 
 
 class LodBot(JavaBot):
@@ -134,24 +158,9 @@ class LodBot(JavaBot):
                     len(received.order) - self._acknowledged,
                 )
         elif channel == PROGRESS:
-            values = []
-            rest = data
-            for _ in range(3):
-                value, used = decode_varint_bytes(rest)
-                values.append(value)
-                rest = rest[used:]
-            centre_x, centre_z, complete_through = struct.unpack(">iiq", rest)
+            progress = read_progress(data)
             with self._condition:
-                self.received.progress.append(
-                    ProgressReport(
-                        values[0],
-                        values[1],
-                        values[2],
-                        centre_x,
-                        centre_z,
-                        complete_through,
-                    )
-                )
+                self.received.progress.append(progress)
                 self._condition.notify_all()
 
 
@@ -306,6 +315,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 and last.generated == last.total
                 and count == bot.acknowledged
                 and last.complete_through >= bot.max_sequence
+                and last.complete_radius >= args.radius
             ):
                 finished_at = now
                 break
