@@ -298,7 +298,7 @@ impl GenerationSchedule {
                 .expect("Failed to build Chunk Generation ThreadPool"),
         );
         let max_foreground = (gen_threads * 2) as u16;
-        let background_threads = cpus.saturating_sub(2).max(1);
+        let background_threads = cpus;
         let background_pool = Arc::new(
             rayon::ThreadPoolBuilder::new()
                 .num_threads(background_threads)
