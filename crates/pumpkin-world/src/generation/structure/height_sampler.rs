@@ -8,10 +8,7 @@ use crate::generation::{
         ChunkNoiseGenerator,
         aquifer_sampler::FluidLevel,
         router::{
-            density_volume::DensityVolume,
-            surface_height_sampler::{
-                SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
-            },
+            density_volume::DensityVolume, surface_height_sampler::SurfaceHeightEstimateSampler,
         },
     },
     proto_chunk::StandardChunkFluidLevelSampler,
@@ -29,16 +26,9 @@ pub struct NoiseHeightSampler<'a> {
 
 impl<'a> NoiseHeightSampler<'a> {
     pub fn new(generator: &'a VanillaGenerator) -> Self {
-        let shape = &generator.settings.shape;
-        let preliminary = SurfaceHeightEstimateSampler::generate(
-            &generator.base_router.surface_estimator,
-            &SurfaceHeightSamplerBuilderOptions::new(
-                i32::from(shape.min_y),
-                i32::from(shape.max_y()),
-                shape.vertical_cell_block_count() as usize,
-            ),
-        )
-        .with_diffusion(generator.diffusion);
+        let preliminary =
+            SurfaceHeightEstimateSampler::new(&generator.base_router.surface_estimator)
+                .with_diffusion(generator.diffusion);
         Self {
             generator,
             preliminary,

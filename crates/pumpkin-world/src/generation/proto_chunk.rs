@@ -45,7 +45,6 @@ use crate::generation::noise::perlin::DoublePerlinNoiseSampler;
 use crate::generation::noise::router::{
     chunk_noise_router::ChunkVeinRouter,
     density_volume::{DensityBuffer, DensityVolume},
-    surface_height_sampler::SurfaceHeightSamplerBuilderOptions,
 };
 use crate::generation::noise::{CHUNK_DIM, ChunkNoiseGenerator, LAVA_BLOCK, WATER_BLOCK};
 use crate::generation::section_coords::section_to_block;
@@ -161,7 +160,6 @@ pub struct ProtoChunk {
     pub pending_block_entities: Vec<NbtCompound>,
     pending_structure_entities: Vec<NbtCompound>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
-    pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
 }
@@ -282,7 +280,6 @@ impl ProtoChunk {
             pending_block_entities: Vec::new(),
             pending_structure_entities: Vec::new(),
             fluid_ticks: Vec::new(),
-            surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
         }
     }
@@ -589,8 +586,8 @@ impl ProtoChunk {
         // settings' generation bottom. Diffusion and custom generators can
         // populate terrain outside the noise settings' vertical range.
         let bottom_y = i32::from(self.bottom_y());
-        let populated_height = (self.flat_block_map.len() / CHUNK_AREA)
-            .min(usize::from(self.height()));
+        let populated_height =
+            (self.flat_block_map.len() / CHUNK_AREA).min(usize::from(self.height()));
         let top_y = bottom_y + populated_height as i32 - 1;
         let default_y = (bottom_y - 1) as i16;
 
@@ -960,23 +957,14 @@ impl ProtoChunk {
             affected_box,
         );
 
-        let surface_config = SurfaceHeightSamplerBuilderOptions::new(
-            generation_shape.min_y as i32,
-            generation_shape.max_y() as i32,
-            generation_shape.vertical_cell_block_count() as usize,
-        );
-        let mut surface_height_estimate_sampler = SurfaceHeightEstimateSampler::generate_with_cache(
-            &generator.base_router.surface_estimator,
-            &surface_config,
-            std::mem::take(&mut self.surface_height_cache),
-        );
+        let mut surface_height_estimate_sampler =
+            SurfaceHeightEstimateSampler::new(&generator.base_router.surface_estimator);
         self.populate_noise(
             generator,
             &mut noise_sampler,
             &generator.random_config.ore_random_deriver,
             &mut surface_height_estimate_sampler,
         );
-        self.surface_height_cache = surface_height_estimate_sampler.into_cache();
         self.aquifer_sampler = noise_sampler.into_aquifer();
 
         self.stage = StagedChunkEnum::Noise;
@@ -1014,25 +1002,15 @@ impl ProtoChunk {
         surface_biomes: &SurfaceBiomeNeighborhood,
     ) {
         debug_assert_eq!(self.stage, StagedChunkEnum::Noise);
-        let generation_shape = &generator.settings.shape;
-        let surface_config = SurfaceHeightSamplerBuilderOptions::new(
-            generation_shape.min_y as i32,
-            generation_shape.max_y() as i32,
-            generation_shape.vertical_cell_block_count() as usize,
-        );
-        let mut surface_height_estimate_sampler = SurfaceHeightEstimateSampler::generate_with_cache(
-            &generator.base_router.surface_estimator,
-            &surface_config,
-            std::mem::take(&mut self.surface_height_cache),
-        )
-        .with_diffusion(generator.diffusion);
+        let mut surface_height_estimate_sampler =
+            SurfaceHeightEstimateSampler::new(&generator.base_router.surface_estimator)
+                .with_diffusion(generator.diffusion);
 
         self.build_surface(
             generator,
             surface_biomes,
             &mut surface_height_estimate_sampler,
         );
-        self.surface_height_cache = surface_height_estimate_sampler.into_cache();
         self.stage = StagedChunkEnum::Surface;
     }
 

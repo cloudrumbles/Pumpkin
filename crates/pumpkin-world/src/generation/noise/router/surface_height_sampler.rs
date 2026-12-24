@@ -1,53 +1,96 @@
 use pumpkin_data::noise_router::WrapperType;
-use pumpkin_util::math::vector3::Vector3;
 use rustc_hash::FxHashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::generation::{biome_coords, positions::chunk_pos};
+use crate::generation::biome_coords;
 
 use super::{
     chunk_density_function::{Cache, ChunkSpecificNoiseFunctionComponent},
     chunk_noise_router::ChunkNoiseFunctionComponent,
     density_function::{NoiseFunctionComponentRange, PassThrough},
+    density_volume::DensityVolume,
     proto_noise_router::{
         BEARDIFIER_ZERO_CONSTANT, ProtoNoiseFunctionComponent, ProtoSurfaceEstimator,
     },
 };
 
-pub struct SurfaceHeightSamplerBuilderOptions {
-    // Minimum y level to check
-    minimum_y: i32,
-    // Maximum y level to check
-    maximum_y: i32,
-    y_level_step_count: usize,
+const TILE_SIDE: usize = 4;
+const TABLE_SIDE: i32 = 128;
+
+type HeightTile = [i32; TILE_SIDE * TILE_SIDE];
+
+struct StoredTile {
+    section_x: i32,
+    section_z: i32,
+    heights: HeightTile,
 }
 
-impl SurfaceHeightSamplerBuilderOptions {
-    #[must_use]
-    pub const fn new(minimum_y: i32, maximum_y: i32, y_level_step_count: usize) -> Self {
+pub struct SurfaceHeightTiles {
+    slots: Box<[Mutex<Option<StoredTile>>]>,
+}
+
+impl Default for SurfaceHeightTiles {
+    fn default() -> Self {
         Self {
-            minimum_y,
-            maximum_y,
-            y_level_step_count,
+            slots: (0..TABLE_SIDE * TABLE_SIDE)
+                .map(|_| Mutex::new(None))
+                .collect(),
         }
     }
 }
 
-pub struct SurfaceHeightEstimateSampler<'a> {
-    minimum_y: i32,
-    maximum_y: i32,
-    y_level_step_count: usize,
+impl SurfaceHeightTiles {
+    fn lock(slot: &Mutex<Option<StoredTile>>) -> MutexGuard<'_, Option<StoredTile>> {
+        slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
+    fn get_or_compute(
+        &self,
+        section_x: i32,
+        section_z: i32,
+        compute: impl FnOnce() -> HeightTile,
+    ) -> HeightTile {
+        let row = section_z.rem_euclid(TABLE_SIDE) * TABLE_SIDE;
+        let slot = &self.slots[(row + section_x.rem_euclid(TABLE_SIDE)) as usize];
+        let stored = |tile: &Option<StoredTile>| {
+            tile.as_ref()
+                .filter(|tile| tile.section_x == section_x && tile.section_z == section_z)
+                .map(|tile| tile.heights)
+        };
+        let known = stored(&Self::lock(slot));
+        if let Some(heights) = known {
+            return heights;
+        }
+        let heights = compute();
+        *Self::lock(slot) = Some(StoredTile {
+            section_x,
+            section_z,
+            heights,
+        });
+        heights
+    }
+}
+
+pub struct SurfaceHeightEstimateSampler<'a> {
     base: &'a ProtoSurfaceEstimator,
     component_stack: Option<Box<[ChunkNoiseFunctionComponent<'a>]>>,
-
-    // TODO: Can this be a flat map? I think the aquifer sampler samples outside of the chunk
-    cache: FxHashMap<u64, i32>,
+    tiles: FxHashMap<(i32, i32), HeightTile>,
 
     /// A terrain-diffusion world's heightmap, whose tops are the estimate.
     diffusion: Option<&'static crate::generation::terrain_diffusion::DiffusionTerrain>,
 }
 
 impl<'a> SurfaceHeightEstimateSampler<'a> {
+    #[must_use]
+    pub fn new(base: &'a ProtoSurfaceEstimator) -> Self {
+        Self {
+            base,
+            component_stack: None,
+            tiles: FxHashMap::default(),
+            diffusion: None,
+        }
+    }
+
     /// Estimates from a terrain-diffusion heightmap instead of the noise.
     #[must_use]
     pub const fn with_diffusion(
@@ -62,92 +105,55 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
     /// provisional distant-terrain workers; nearby repeated samples are
     /// amortized until the next bounded reset.
     pub fn clear_cached_heights(&mut self) {
-        self.cache.clear();
+        self.tiles.clear();
     }
 
     pub fn estimate_height(&mut self, block_x: i32, block_z: i32) -> i32 {
-        let biome_aligned_x = biome_coords::to_block(biome_coords::from_block(block_x));
-        let biome_aligned_z = biome_coords::to_block(biome_coords::from_block(block_z));
-
+        let quart_x = biome_coords::from_block(block_x);
+        let quart_z = biome_coords::from_block(block_z);
         if let Some(terrain) = self.diffusion {
-            return terrain.top(biome_aligned_x, biome_aligned_z);
-        }
-        let packed_column = chunk_pos::packed(biome_aligned_x as u64, biome_aligned_z as u64);
-        if let Some(&estimate) = self.cache.get(&packed_column) {
-            return estimate;
-        }
-
-        let estimate = self.calculate_height_estimate(biome_aligned_x, biome_aligned_z);
-        self.cache.insert(packed_column, estimate);
-        estimate
-    }
-
-    fn calculate_height_estimate(&mut self, aligned_x: i32, aligned_z: i32) -> i32 {
-        let pos = Vector3::new(aligned_x, 0, aligned_z);
-        let base = self.base;
-        let component_stack = self
-            .component_stack
-            .get_or_insert_with(|| Self::build_component_stack(base));
-
-        // If the top-most component is FindTopSurface, we want to perform a precise search
-        // rather than the coarse cell-stepping search it does internally.
-        if let Some(ChunkNoiseFunctionComponent::Dependent(
-            crate::generation::noise::router::proto_noise_router::DependentProtoNoiseFunctionComponent::FindTopSurface(fts),
-        )) = component_stack.last()
-        {
-            let upper_bound_index = fts.upper_bound_index();
-            let density_index = fts.density_index();
-            let cell_height = fts.cell_height();
-            let upper = ChunkNoiseFunctionComponent::sample_from_stack(
-                &mut component_stack[..=upper_bound_index],
-                &pos,
+            return terrain.top(
+                biome_coords::to_block(quart_x),
+                biome_coords::to_block(quart_z),
             );
-
-            // First find the coarse cell that contains the surface
-            let mut y = (upper / cell_height as f32).floor() as i32 * cell_height;
-            while y >= self.minimum_y {
-                let density = ChunkNoiseFunctionComponent::sample_from_stack(
-                    &mut component_stack[..=density_index],
-                    &Vector3::new(aligned_x, y, aligned_z),
-                );
-                if density > 0.0 {
-                    return y;
-                }
-                y -= cell_height;
-            }
-
-            return self.minimum_y;
         }
 
-        let surface_y = ChunkNoiseFunctionComponent::sample_from_stack(component_stack, &pos);
-        surface_y.floor() as i32
+        let base = self.base;
+        let component_stack = &mut self.component_stack;
+        let section = (quart_x >> 2, quart_z >> 2);
+        let tile = self.tiles.entry(section).or_insert_with(|| {
+            base.tiles.get_or_compute(section.0, section.1, || {
+                let stack =
+                    component_stack.get_or_insert_with(|| Self::build_component_stack(base));
+                Self::compute_tile(stack, section.0, section.1)
+            })
+        });
+        tile[(quart_z & 3) as usize * TILE_SIDE + (quart_x & 3) as usize]
     }
 
-    #[must_use]
-    pub fn generate(
-        base: &'a ProtoSurfaceEstimator,
-        build_options: &SurfaceHeightSamplerBuilderOptions,
-    ) -> Self {
-        Self::generate_with_cache(base, build_options, FxHashMap::default())
-    }
-
-    #[must_use]
-    pub const fn generate_with_cache(
-        base: &'a ProtoSurfaceEstimator,
-        build_options: &SurfaceHeightSamplerBuilderOptions,
-        cache: FxHashMap<u64, i32>,
-    ) -> Self {
-        Self {
-            base,
-            component_stack: None,
-
-            maximum_y: build_options.maximum_y,
-            minimum_y: build_options.minimum_y,
-            y_level_step_count: build_options.y_level_step_count,
-
-            cache,
-            diffusion: None,
-        }
+    fn compute_tile(
+        component_stack: &mut [ChunkNoiseFunctionComponent],
+        section_x: i32,
+        section_z: i32,
+    ) -> HeightTile {
+        let columns = DensityVolume::new(
+            TILE_SIDE,
+            1,
+            TILE_SIDE,
+            section_x << 4,
+            0,
+            section_z << 4,
+            4,
+            1,
+            4,
+        );
+        let mut heights = [0.0; TILE_SIDE * TILE_SIDE];
+        ChunkNoiseFunctionComponent::sample_volume_from_stack(
+            component_stack,
+            &mut heights,
+            &columns,
+        );
+        heights.map(|height| height.floor() as i32)
     }
 
     fn build_component_stack(
@@ -198,9 +204,58 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
 
         component_stack.into_boxed_slice()
     }
+}
 
-    #[must_use]
-    pub fn into_cache(self) -> FxHashMap<u64, i32> {
-        self.cache
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generation::{
+        GlobalRandomConfig, noise::router::proto_noise_router::ProtoNoiseRouters,
+    };
+    use pumpkin_data::noise_router::{
+        BaseNoiseRouters, OVERWORLD_BASE_NOISE_ROUTER, TECTONIC_BASE_NOISE_ROUTER,
+    };
+    use pumpkin_util::math::vector3::Vector3;
+
+    fn routers(base: &BaseNoiseRouters) -> ProtoNoiseRouters {
+        ProtoNoiseRouters::generate(base, &GlobalRandomConfig::new(3, false))
+    }
+
+    #[test]
+    fn a_tile_holds_the_height_sampled_at_each_of_its_columns() {
+        for base in [&OVERWORLD_BASE_NOISE_ROUTER, &TECTONIC_BASE_NOISE_ROUTER] {
+            let routers = routers(base);
+            let mut sampler = SurfaceHeightEstimateSampler::new(&routers.surface_estimator);
+            let mut stack =
+                SurfaceHeightEstimateSampler::build_component_stack(&routers.surface_estimator);
+            for x in (-400..400).step_by(52) {
+                for z in (-3000..3000).step_by(404) {
+                    let single = ChunkNoiseFunctionComponent::sample_from_stack(
+                        &mut stack,
+                        &Vector3::new(x, 0, z),
+                    );
+                    assert_eq!(sampler.estimate_height(x + 3, z + 1), single.floor() as i32);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn samplers_of_one_world_share_their_tiles() {
+        let routers = routers(&TECTONIC_BASE_NOISE_ROUTER);
+        let mut first = SurfaceHeightEstimateSampler::new(&routers.surface_estimator);
+        let mut second = SurfaceHeightEstimateSampler::new(&routers.surface_estimator);
+        let height = first.estimate_height(-20, 900);
+        assert_eq!(second.estimate_height(-20, 900), height);
+        assert!(second.component_stack.is_none());
+    }
+
+    #[test]
+    fn a_slot_answers_only_for_the_section_it_holds() {
+        let tiles = SurfaceHeightTiles::default();
+        assert_eq!(tiles.get_or_compute(1, 2, || [5; 16]), [5; 16]);
+        assert_eq!(tiles.get_or_compute(1 + TABLE_SIDE, 2, || [9; 16]), [9; 16]);
+        assert_eq!(tiles.get_or_compute(1, 2, || [6; 16]), [6; 16]);
+        assert_eq!(tiles.get_or_compute(1, 2, || [7; 16]), [6; 16]);
     }
 }

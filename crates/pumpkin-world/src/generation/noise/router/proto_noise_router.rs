@@ -30,6 +30,7 @@ use super::{
         spline::SplineFunction,
     },
     density_volume::DensityVolume,
+    surface_height_sampler::SurfaceHeightTiles,
 };
 use pumpkin_util::math::vector3::Vector3;
 
@@ -268,6 +269,7 @@ pub struct ProtoNoiseRouter {
 
 pub struct ProtoSurfaceEstimator {
     pub full_component_stack: Box<[ProtoNoiseFunctionComponent]>,
+    pub tiles: SurfaceHeightTiles,
 }
 
 pub struct ProtoMultiNoiseRouter {
@@ -813,6 +815,7 @@ impl ProtoNoiseRouters {
             },
             surface_estimator: ProtoSurfaceEstimator {
                 full_component_stack: surface_stack,
+                tiles: SurfaceHeightTiles::default(),
             },
             multi_noise: Arc::new(ProtoMultiNoiseRouter {
                 full_component_stack: multi_noise_stack,

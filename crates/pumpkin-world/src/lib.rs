@@ -60,9 +60,7 @@ use crate::generation::{
 
 pub fn bench_create_and_populate_noise(random_config: &GlobalRandomConfig) {
     use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
-    use crate::generation::noise::router::surface_height_sampler::{
-        SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
-    };
+    use crate::generation::noise::router::surface_height_sampler::SurfaceHeightEstimateSampler;
     use crate::generation::proto_chunk::StandardChunkFluidLevelSampler;
     use pumpkin_util::world_seed::Seed;
 
@@ -110,15 +108,8 @@ pub fn bench_create_and_populate_noise(random_config: &GlobalRandomConfig) {
     );
 
     // Surface height estimator
-    let surface_config = SurfaceHeightSamplerBuilderOptions::new(
-        generation_shape.min_y as i32,
-        generation_shape.max_y() as i32,
-        generation_shape.vertical_cell_block_count() as usize,
-    );
-    let mut surface_height_estimate_sampler = SurfaceHeightEstimateSampler::generate(
-        &generator.base_router.surface_estimator,
-        &surface_config,
-    );
+    let mut surface_height_estimate_sampler =
+        SurfaceHeightEstimateSampler::new(&generator.base_router.surface_estimator);
 
     chunk.populate_noise(
         generator,
@@ -153,9 +144,7 @@ pub fn bench_create_and_populate_noise_with_surface(random_config: &GlobalRandom
     use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
     use crate::generation::noise::router::{
         multi_noise_sampler::MultiNoiseSampler,
-        surface_height_sampler::{
-            SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
-        },
+        surface_height_sampler::SurfaceHeightEstimateSampler,
     };
     use crate::generation::proto_chunk::StandardChunkFluidLevelSampler;
     use pumpkin_util::world_seed::Seed;
@@ -208,15 +197,8 @@ pub fn bench_create_and_populate_noise_with_surface(random_config: &GlobalRandom
     );
 
     // Surface height estimator
-    let surface_config = SurfaceHeightSamplerBuilderOptions::new(
-        generation_shape.min_y as i32,
-        generation_shape.max_y() as i32,
-        generation_shape.vertical_cell_block_count() as usize,
-    );
-    let mut surface_height_estimate_sampler = SurfaceHeightEstimateSampler::generate(
-        &generator.base_router.surface_estimator,
-        &surface_config,
-    );
+    let mut surface_height_estimate_sampler =
+        SurfaceHeightEstimateSampler::new(&generator.base_router.surface_estimator);
 
     chunk.populate_biomes(generator, &mut multi_noise_sampler);
 

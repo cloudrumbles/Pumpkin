@@ -4,9 +4,7 @@
 //! rules and features. Keep it out of the normal generation journal.
 
 use crate::generation::generator::VanillaGenerator;
-use crate::generation::noise::router::surface_height_sampler::{
-    SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
-};
+use crate::generation::noise::router::surface_height_sampler::SurfaceHeightEstimateSampler;
 
 pub use super::distant_tile::HeightTile;
 
@@ -32,17 +30,8 @@ const CACHE_RESET_TILES: usize = 2048;
 impl<'a> CoarseSurfaceSampler<'a> {
     #[must_use]
     pub fn new(generator: &'a VanillaGenerator) -> Self {
-        let shape = &generator.settings.shape;
-        let options = SurfaceHeightSamplerBuilderOptions::new(
-            i32::from(shape.min_y),
-            i32::from(shape.max_y()),
-            shape.vertical_cell_block_count() as usize,
-        );
         Self {
-            noise: SurfaceHeightEstimateSampler::generate(
-                &generator.base_router.surface_estimator,
-                &options,
-            ),
+            noise: SurfaceHeightEstimateSampler::new(&generator.base_router.surface_estimator),
             tiles_since_reset: 0,
         }
     }

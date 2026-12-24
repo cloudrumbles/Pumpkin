@@ -9,9 +9,7 @@ use crate::generation::generator::VanillaGenerator;
 use crate::generation::noise::aquifer_sampler::CarverAquiferSampler;
 use crate::generation::noise::perlin::DoublePerlinNoiseSampler;
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
-use crate::generation::noise::router::surface_height_sampler::{
-    SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
-};
+use crate::generation::noise::router::surface_height_sampler::SurfaceHeightEstimateSampler;
 use crate::generation::surface::rule::try_apply_material_rule;
 use crate::generation::surface::terrain::SurfaceTerrainBuilder;
 use crate::generation::surface::{MaterialRuleContext, steep_material_condition};
@@ -203,7 +201,6 @@ pub trait Carver {
 
 #[allow(clippy::too_many_lines)]
 pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
-    let existing_height_cache = std::mem::take(&mut chunk.surface_height_cache);
     let existing_aquifer = chunk.aquifer_sampler.take();
 
     if let Some(uniform_carvers) = generator.uniform_carvers
@@ -296,16 +293,8 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
     }
 
     if !mask.is_empty() {
-        let surface_config = SurfaceHeightSamplerBuilderOptions::new(
-            generation_shape.min_y as i32,
-            generation_shape.max_y() as i32,
-            generation_shape.vertical_cell_block_count() as usize,
-        );
-        let surface_height_sampler = SurfaceHeightEstimateSampler::generate_with_cache(
-            &generator.base_router.surface_estimator,
-            &surface_config,
-            existing_height_cache,
-        );
+        let surface_height_sampler =
+            SurfaceHeightEstimateSampler::new(&generator.base_router.surface_estimator);
         let carver_aquifer = generator.settings.aquifers_enabled.then(|| {
             CarverAquiferSampler::new_for_carving(
                 chunk_x,
@@ -509,16 +498,8 @@ fn with_carve_run_options<F>(
     };
     let mut chunk = ProtoChunk::new(0, 0, &world_gen);
 
-    let generation_shape = &generator.settings.shape;
-    let surface_config = SurfaceHeightSamplerBuilderOptions::new(
-        generation_shape.min_y as i32,
-        generation_shape.max_y() as i32,
-        generation_shape.vertical_cell_block_count() as usize,
-    );
-    let surface_height_sampler = SurfaceHeightEstimateSampler::generate(
-        &generator.base_router.surface_estimator,
-        &surface_config,
-    );
+    let surface_height_sampler =
+        SurfaceHeightEstimateSampler::new(&generator.base_router.surface_estimator);
     let carver_aquifer = use_carver_aquifer.then(|| {
         CarverAquiferSampler::new(
             chunk.x,

@@ -77,12 +77,6 @@ impl<'a> CarverAquiferSampler<'a> {
         settings: &NoiseSettings,
     ) -> Self {
         let shape = &settings.shape;
-        let surface_config =
-            super::router::surface_height_sampler::SurfaceHeightSamplerBuilderOptions::new(
-                shape.min_y as i32,
-                shape.max_y() as i32,
-                shape.vertical_cell_block_count() as usize,
-            );
         let fluid_level = StandardChunkFluidLevelSampler::new(
             FluidLevel::new(
                 settings.sea_level,
@@ -102,9 +96,8 @@ impl<'a> CarverAquiferSampler<'a> {
             ),
             base_router: &base_router.noise,
             router: None,
-            height_estimator: Some(SurfaceHeightEstimateSampler::generate(
+            height_estimator: Some(SurfaceHeightEstimateSampler::new(
                 &base_router.surface_estimator,
-                &surface_config,
             )),
         }
     }
@@ -890,12 +883,9 @@ mod random_positions_and_hypot {
         noise::{
             BlockStateSampler, ChunkNoiseGenerator, LAVA_BLOCK, WATER_BLOCK,
             router::{
-                chunk_noise_router::ChunkNoiseRouter,
-                density_volume::DensityVolume,
+                chunk_noise_router::ChunkNoiseRouter, density_volume::DensityVolume,
                 proto_noise_router::ProtoNoiseRouters,
-                surface_height_sampler::{
-                    SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
-                },
+                surface_height_sampler::SurfaceHeightEstimateSampler,
             },
         },
         positions::chunk_pos,
@@ -961,15 +951,7 @@ mod random_positions_and_hypot {
             unreachable!()
         };
 
-        let surface_height_estimator_options = SurfaceHeightSamplerBuilderOptions::new(
-            shape.min_y as i32,
-            shape.max_y() as i32,
-            shape.vertical_cell_block_count() as usize,
-        );
-        let height_estimator = SurfaceHeightEstimateSampler::generate(
-            &base_router.surface_estimator,
-            &surface_height_estimator_options,
-        );
+        let height_estimator = SurfaceHeightEstimateSampler::new(&base_router.surface_estimator);
 
         (aquifer, noise.router, height_estimator)
     }

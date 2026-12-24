@@ -32,21 +32,6 @@ impl FindTopSurface {
             data,
         }
     }
-
-    #[must_use]
-    pub const fn density_index(&self) -> usize {
-        self.density_index
-    }
-
-    #[must_use]
-    pub const fn upper_bound_index(&self) -> usize {
-        self.upper_bound_index
-    }
-
-    #[must_use]
-    pub const fn cell_height(&self) -> i32 {
-        self.data.cell_height
-    }
 }
 
 impl NoiseFunctionComponentRange for FindTopSurface {
@@ -108,20 +93,53 @@ impl StaticChunkNoiseFunctionComponentImpl for FindTopSurface {
             buffer,
             volume,
         );
-        let mut index = 0;
-        for z in 0..volume.size_z {
-            let block_z = volume.block_z(z);
-            for x in 0..volume.size_x {
-                let block_x = volume.block_x(x);
-                buffer[index] =
-                    self.find_surface_from(component_stack, block_x, block_z, buffer[index]);
-                index += 1;
-            }
+        let cell_height = self.data.cell_height;
+        let lower_bound = self.data.lower_bound;
+        let lowest_y = lower_bound + (-lower_bound).rem_euclid(cell_height);
+        let highest = buffer.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let highest_y = self.top_cell(highest);
+        if highest_y <= lower_bound {
+            buffer.fill(lower_bound as f32);
+            return;
+        }
+        let cells = DensityVolume::new(
+            volume.size_x,
+            ((highest_y - lowest_y) / cell_height + 1) as usize,
+            volume.size_z,
+            volume.min_block_x,
+            lowest_y,
+            volume.min_block_z,
+            volume.step_block_x,
+            cell_height,
+            volume.step_block_z,
+        );
+        let mut densities = DensityBuffer::acquire(&cells);
+        ChunkNoiseFunctionComponent::sample_volume_from_stack(
+            &mut component_stack[..=self.density_index],
+            &mut densities,
+            &cells,
+        );
+        for (value, column) in buffer.iter_mut().zip(densities.chunks_exact(cells.size_y)) {
+            let top_y = self.top_cell(*value);
+            *value = if top_y <= lower_bound {
+                lower_bound as f32
+            } else {
+                let searched = ((top_y - lowest_y) / cell_height + 1) as usize;
+                column[..searched]
+                    .iter()
+                    .rposition(|density| *density > 0.0)
+                    .map_or(lower_bound as f32, |cell| cells.block_y(cell) as f32)
+            };
         }
     }
 }
 
 impl FindTopSurface {
+    fn top_cell(&self, upper: f32) -> i32 {
+        let cell_height = self.data.cell_height;
+        (upper / cell_height as f32).floor() as i32 * cell_height
+    }
+
     fn find_surface_from(
         &self,
         component_stack: &mut [ChunkNoiseFunctionComponent],
@@ -132,7 +150,7 @@ impl FindTopSurface {
         let cell_height = self.data.cell_height;
         let lower_bound = self.data.lower_bound;
 
-        let top_y = (upper / cell_height as f32).floor() as i32 * cell_height;
+        let top_y = self.top_cell(upper);
 
         if top_y <= lower_bound {
             return lower_bound as f32;

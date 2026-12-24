@@ -6,9 +6,7 @@
 use crate::generation::generator::VanillaGenerator;
 use crate::generation::noise::router::chunk_density_function::ChunkNoiseFunctionBuilderOptions;
 use crate::generation::noise::router::chunk_noise_router::ChunkNoiseRouter;
-use crate::generation::noise::router::surface_height_sampler::{
-    SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
-};
+use crate::generation::noise::router::surface_height_sampler::SurfaceHeightEstimateSampler;
 use pumpkin_util::math::vector3::Vector3;
 use rustc_hash::FxHashMap;
 
@@ -37,13 +35,8 @@ impl<'a> DensitySurfaceSampler<'a> {
         let shape = &generator.settings.shape;
         Self {
             router: ChunkNoiseRouter::generate(&generator.base_router.noise, &options),
-            preliminary: SurfaceHeightEstimateSampler::generate(
+            preliminary: SurfaceHeightEstimateSampler::new(
                 &generator.base_router.surface_estimator,
-                &SurfaceHeightSamplerBuilderOptions::new(
-                    i32::from(shape.min_y),
-                    i32::from(shape.max_y()),
-                    shape.vertical_cell_block_count() as usize,
-                ),
             ),
             min_y: i32::from(shape.min_y),
             max_y: i32::from(shape.max_y()),
