@@ -431,7 +431,10 @@ mod tests {
     fn visits_the_disc_and_reports_the_newest_sequence() {
         let dir = tempfile::tempdir().unwrap();
         let journal = GenerationJournal::open(journal_path(&dir)).unwrap();
-        assert_eq!(journal.for_each_within(ChunkPos::new(0, 0), 5, |_, _| {}), -1);
+        assert_eq!(
+            journal.for_each_within(ChunkPos::new(0, 0), 5, |_, _| {}),
+            -1
+        );
         journal.record_generated(ChunkPos::new(1, 1));
         let newest = journal.record_generated(ChunkPos::new(40, 0));
         let mut visited = Vec::new();

@@ -5,6 +5,7 @@ use super::{
     chunk_density_function::{
         Cache, ChunkNoiseFunctionBuilderOptions, ChunkSpecificNoiseFunctionComponent, Interpolated,
     },
+    density_ceiling::density_ceiling,
     density_function::{
         NoiseFunctionComponentRange, PassThrough, StaticIndependentChunkNoiseFunctionComponentImpl,
         beardifier::Beardifier,
@@ -207,6 +208,10 @@ impl ChunkNoiseRouter<'_> {
     sample_function!(vein_toggle, vein_toggle_volume);
     sample_function!(vein_ridged, vein_ridged_volume);
     sample_function!(vein_gap, vein_gap_volume);
+
+    pub fn final_density_ceiling(&mut self, volume: &DensityVolume) -> i32 {
+        density_ceiling(&mut self.component_stack, self.final_density, volume)
+    }
 }
 
 fn generate_chunk_stack<'a>(

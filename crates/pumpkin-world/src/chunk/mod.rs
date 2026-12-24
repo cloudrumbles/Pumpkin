@@ -1089,7 +1089,10 @@ mod tests {
             for x in 0..16 {
                 for z in 0..16 {
                     let y = if (x + z) % 2 == 0 { top } else { -65 };
-                    assert_eq!(heightmaps.get(ChunkHeightmapType::WorldSurface, x, z, -64), y);
+                    assert_eq!(
+                        heightmaps.get(ChunkHeightmapType::WorldSurface, x, z, -64),
+                        y
+                    );
                 }
             }
         }

@@ -195,6 +195,24 @@ impl<'a> ChunkNoiseGenerator<'a> {
         &self.volume
     }
 
+    pub fn leave_out_open_sky(
+        &mut self,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> i32 {
+        let open_sky = self.open_sky_from(height_estimator);
+        let cell_height = i32::from(self.generation_shape.vertical_cell_block_count());
+        let top = self
+            .router
+            .final_density_ceiling(&self.volume)
+            .max(open_sky)
+            .max(self.volume.min_block_y + 1);
+        let height = (top - self.volume.min_block_y).cast_unsigned() as usize;
+        self.volume.size_y = height
+            .next_multiple_of(cell_height as usize)
+            .min(self.volume.size_y);
+        open_sky
+    }
+
     pub fn sample_density(&mut self) -> ChunkDensities {
         let mut density = DensityBuffer::acquire(&self.volume);
         self.router.final_density_volume(&mut density, &self.volume);
@@ -208,7 +226,7 @@ impl<'a> ChunkNoiseGenerator<'a> {
         ChunkDensities { density, veins }
     }
 
-    pub fn open_sky_from(&mut self, height_estimator: &mut SurfaceHeightEstimateSampler) -> i32 {
+    fn open_sky_from(&mut self, height_estimator: &mut SurfaceHeightEstimateSampler) -> i32 {
         self.state_sampler
             .samplers
             .iter_mut()

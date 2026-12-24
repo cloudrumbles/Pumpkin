@@ -20,8 +20,8 @@ pub mod proto_chunk;
 pub mod proto_chunk_test;
 pub mod rule;
 pub mod structure;
-pub mod terrain_diffusion;
 mod surface;
+pub mod terrain_diffusion;
 
 use generator::VanillaGenerator;
 use pumpkin_data::dimension::Dimension;

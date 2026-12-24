@@ -189,6 +189,28 @@ impl Beardifier {
     }
 
     #[must_use]
+    pub fn reaches(&self, volume: &DensityVolume, min_y: i32, max_y: i32) -> bool {
+        let slab = BlockBox::new(
+            volume.min_block_x,
+            min_y,
+            volume.min_block_z,
+            volume.max_block_x(),
+            max_y,
+            volume.max_block_z(),
+        );
+        self.affected_box
+            .is_some_and(|affected| affected.intersects(&slab))
+            && (self
+                .structures
+                .iter()
+                .any(|structure| structure.reach().intersects(&slab))
+                || self
+                    .junctions
+                    .iter()
+                    .any(|junction| junction.reach().intersects(&slab)))
+    }
+
+    #[must_use]
     pub fn sample_value_unchecked(&self, block_x: i32, block_y: i32, block_z: i32) -> f32 {
         let mut noise_value = 0.0;
         for structure in &self.structures {

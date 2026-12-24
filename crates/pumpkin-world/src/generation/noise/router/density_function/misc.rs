@@ -238,7 +238,7 @@ impl StaticIndependentChunkNoiseFunctionComponentImpl for ClampedYGradient {
 }
 
 pub struct Gradient {
-    data: &'static GradientData,
+    pub(crate) data: &'static GradientData,
 }
 
 impl Gradient {
@@ -260,7 +260,11 @@ impl NoiseFunctionComponentRange for Gradient {
 }
 
 impl Gradient {
-    fn compute(&self, coordinate: i32) -> f32 {
+    pub(crate) const fn is_vertical(&self) -> bool {
+        matches!(self.data.axis, Axis::Y)
+    }
+
+    pub(crate) fn compute(&self, coordinate: i32) -> f32 {
         let coordinate_range = self.data.to_coordinate - self.data.from_coordinate;
         let coordinate_factor =
             (self.data.to_value - self.data.from_value) / (coordinate_range as f32);
