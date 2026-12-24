@@ -593,6 +593,14 @@ impl LevelData {
         let spawn_pos = generator.find_spawn_position();
         data.spawn_x = spawn_pos.0.x;
         data.spawn_z = spawn_pos.0.z;
+        if let Some(settings) = &generator.preview_settings_name
+            && let Some(dimension) = data
+                .world_gen_settings
+                .dimensions
+                .get_mut(generator.dimension.minecraft_name)
+        {
+            dimension.generator.settings = Some(GeneratorSettings::Reference(settings.clone()));
+        }
         data
     }
 

@@ -5,6 +5,10 @@ use crate::generation::{
     generator::{VanillaGenerator, WorldGenerator},
     proto_chunk::ProtoChunk,
 };
+use crate::world_info::{
+    GeneratorSettings, LevelData, WorldInfoWriter, anvil::AnvilLevelInfo,
+    data_files::read_world_gen_settings,
+};
 use pumpkin_data::{
     chunk::DoublePerlinNoiseParameters, dimension::Dimension, material_rule::MaterialRule,
     noise_router::BaseNoiseRouters, noise_settings::NoiseSettings,
@@ -84,4 +88,28 @@ fn tectonic_heights_match_minecraft() {
     let expected = include_str!("../../../../../assets/tests/tectonic_heights_seed_42.json");
     let unlike = columns_unlike_minecraft(&overworld(Some(TECTONIC)), expected);
     assert!(unlike.is_empty(), "{unlike:#?}");
+}
+
+#[test]
+fn a_new_world_remembers_the_settings_it_was_made_with() {
+    for (settings, saved) in [
+        (None, "minecraft:overworld"),
+        (Some(TECTONIC), "tectonic:overworld"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let generator =
+            VanillaGenerator::new_with_settings(Seed(42), Dimension::OVERWORLD, settings);
+        let level = LevelData::from_world_generator(Seed(42), &generator);
+        AnvilLevelInfo.write_world_info(&level, dir.path()).unwrap();
+
+        let world = read_world_gen_settings(dir.path()).unwrap();
+        assert_eq!(
+            world.dimensions["minecraft:overworld"].generator.settings,
+            Some(GeneratorSettings::Reference(saved.to_string()))
+        );
+        assert_eq!(
+            world.dimensions["minecraft:the_nether"].generator.settings,
+            Some(GeneratorSettings::Reference("minecraft:nether".to_string()))
+        );
+    }
 }
