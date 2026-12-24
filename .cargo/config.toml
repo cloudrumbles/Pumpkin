@@ -1,0 +1,3 @@
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=skylake"]
+rustdocflags = ["-C", "target-cpu=skylake"]
