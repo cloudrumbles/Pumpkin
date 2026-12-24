@@ -192,76 +192,117 @@ impl Interpolated {
             &cell_volume,
         );
 
-        for cell_z in 0..cell_count_z {
+        let knot_count = cell_count_y + 1;
+        let mut knots = DensityBuffer::with_len(knot_count);
+        let skipped = volume.min_block_y.rem_euclid(self.cell_size_y) as usize;
+        for (z, slab) in buffer
+            .chunks_exact_mut(volume.size_x * volume.size_y)
+            .enumerate()
+        {
+            let (cell_z, alpha_z) = self.locate(volume.block_z(z), min_cell_z);
             let next_z = (cell_z + 1).min(cell_volume.size_z - 1);
-            for cell_x in 0..cell_count_x {
+            for (x, column) in slab.chunks_exact_mut(volume.size_y).enumerate() {
+                let (cell_x, alpha_x) = self.locate(volume.block_x(x), min_cell_x);
                 let next_x = (cell_x + 1).min(cell_volume.size_x - 1);
-                for cell_y in 0..cell_count_y {
-                    let next_y = (cell_y + 1).min(cell_volume.size_y - 1);
-                    let corner = |x: usize, y: usize, z: usize| {
-                        corners[cell_volume.index_unchecked(x, y, z)]
-                    };
-                    self.fill_cell(
-                        buffer,
-                        volume,
-                        &cell_volume,
-                        [cell_x, cell_y, cell_z],
-                        [
-                            corner(cell_x, cell_y, cell_z),
-                            corner(next_x, cell_y, cell_z),
-                            corner(cell_x, next_y, cell_z),
-                            corner(next_x, next_y, cell_z),
-                            corner(cell_x, cell_y, next_z),
-                            corner(next_x, cell_y, next_z),
-                            corner(cell_x, next_y, next_z),
-                            corner(next_x, next_y, next_z),
-                        ],
+                let corner_column = |x: usize, z: usize| {
+                    let start = cell_volume.index_unchecked(x, 0, z);
+                    &corners[start..start + cell_volume.size_y]
+                };
+                let near = corner_column(cell_x, cell_z)
+                    .iter()
+                    .zip(corner_column(cell_x, next_z));
+                let far = corner_column(next_x, cell_z)
+                    .iter()
+                    .zip(corner_column(next_x, next_z));
+                for (knot, ((v00, v01), (v10, v11))) in knots.iter_mut().zip(near.zip(far)) {
+                    *knot = lerp(
+                        alpha_x,
+                        lerp(alpha_z, *v00, *v01),
+                        lerp(alpha_z, *v10, *v11),
                     );
                 }
-            }
-        }
-    }
-
-    fn fill_cell(
-        &self,
-        buffer: &mut [f32],
-        volume: &DensityVolume,
-        cell_volume: &DensityVolume,
-        cell: [usize; 3],
-        [v000, v100, v010, v110, v001, v101, v011, v111]: [f32; 8],
-    ) {
-        let cell_out_x = cell_volume.block_x(cell[0]) - volume.min_block_x;
-        let cell_out_y = cell_volume.block_y(cell[1]) - volume.min_block_y;
-        let cell_out_z = cell_volume.block_z(cell[2]) - volume.min_block_z;
-        let x0 = 0.max(-cell_out_x);
-        let y0 = 0.max(-cell_out_y);
-        let z0 = 0.max(-cell_out_z);
-        let x1 = self.cell_size_xz.min(volume.size_x as i32 - cell_out_x) - 1;
-        let y1 = self.cell_size_y.min(volume.size_y as i32 - cell_out_y) - 1;
-        let z1 = self.cell_size_xz.min(volume.size_z as i32 - cell_out_z) - 1;
-
-        for z in z0..=z1 {
-            let alpha_z = z as f32 * self.cell_size_xz_inv;
-            let out_z = (cell_out_z + z) as usize;
-            let v00 = lerp(alpha_z, v000, v001);
-            let v01 = lerp(alpha_z, v010, v011);
-            let v10 = lerp(alpha_z, v100, v101);
-            let v11 = lerp(alpha_z, v110, v111);
-            for x in x0..=x1 {
-                let alpha_x = x as f32 * self.cell_size_xz_inv;
-                let out_x = (cell_out_x + x) as usize;
-                let v_0 = lerp(alpha_x, v00, v10);
-                let v_1 = lerp(alpha_x, v01, v11);
-                let value_step = (v_1 - v_0) * self.cell_size_y_inv;
-                let mut value = v_0 + value_step * y0 as f32;
-                let start = volume.index_unchecked(out_x, (cell_out_y + y0) as usize, out_z);
-                for slot in &mut buffer[start..start + (y1 - y0 + 1) as usize] {
-                    *slot = value;
-                    value += value_step;
+                knots[knot_count - 1] = knots[cell_volume.size_y - 1];
+                match self.cell_size_y {
+                    2 => fill_column::<2>(column, &knots, self.cell_size_y_inv, skipped),
+                    8 => fill_column::<8>(column, &knots, self.cell_size_y_inv, skipped),
+                    height => fill_cells(
+                        column,
+                        &knots,
+                        self.cell_size_y_inv,
+                        height as usize,
+                        skipped,
+                    ),
                 }
             }
         }
     }
+
+    const fn locate(&self, block: i32, min_cell: i32) -> (usize, f32) {
+        (
+            (block.div_euclid(self.cell_size_xz) - min_cell) as usize,
+            block.rem_euclid(self.cell_size_xz) as f32 * self.cell_size_xz_inv,
+        )
+    }
+}
+
+fn fill_cells(column: &mut [f32], knots: &[f32], height_inv: f32, height: usize, skipped: usize) {
+    let mut rest = column;
+    let mut skipped = skipped;
+    for pair in knots.windows(2) {
+        let (cell, above) = rest.split_at_mut(rest.len().min(height - skipped));
+        let step = (pair[1] - pair[0]) * height_inv;
+        let mut value = pair[0] + step * skipped as f32;
+        for slot in cell {
+            *slot = value;
+            value += step;
+        }
+        rest = above;
+        skipped = 0;
+    }
+}
+
+const CELL_LANES: usize = 8;
+
+fn fill_column<const HEIGHT: usize>(
+    column: &mut [f32],
+    knots: &[f32],
+    height_inv: f32,
+    skipped: usize,
+) {
+    let (first, column) = column.split_at_mut(((HEIGHT - skipped) % HEIGHT).min(column.len()));
+    let first_cells = usize::from(skipped > 0);
+    fill_cells(first, &knots[..=first_cells], height_inv, HEIGHT, skipped);
+    let knots = &knots[first_cells..];
+    let group = HEIGHT * CELL_LANES;
+    let groups = column.len() / group;
+    for (cells, ends) in column
+        .chunks_exact_mut(group)
+        .zip(knots.windows(CELL_LANES + 1).step_by(CELL_LANES))
+    {
+        let steps: [f32; CELL_LANES] =
+            std::array::from_fn(|lane| (ends[lane + 1] - ends[lane]) * height_inv);
+        let mut values: [f32; CELL_LANES] =
+            std::array::from_fn(|lane| ends[lane] + steps[lane] * 0.0);
+        let mut rows = [[0.0; CELL_LANES]; HEIGHT];
+        for row in &mut rows {
+            *row = values;
+            for lane in 0..CELL_LANES {
+                values[lane] += steps[lane];
+            }
+        }
+        for (lane, cell) in cells.as_chunks_mut::<HEIGHT>().0.iter_mut().enumerate() {
+            for (slot, row) in cell.iter_mut().zip(&rows) {
+                *slot = row[lane];
+            }
+        }
+    }
+    fill_cells(
+        &mut column[groups * group..],
+        &knots[groups * CELL_LANES..],
+        height_inv,
+        HEIGHT,
+        0,
+    );
 }
 
 impl NoiseFunctionComponentRange for Interpolated {
@@ -420,5 +461,41 @@ impl MutableChunkNoiseFunctionComponentImpl for ChunkSpecificNoiseFunctionCompon
             Self::Interpolated(i) => i.sample_volume(component_stack, buffer, volume),
             Self::Beardifier(b) => b.sample_volume(component_stack, buffer, volume),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
+
+    fn check<const HEIGHT: usize>(random: &mut Xoroshiro) {
+        let height_inv = 1.0 / HEIGHT as f32;
+        for skipped in 0..HEIGHT {
+            for len in [1, HEIGHT * 2 - skipped, 112, 384] {
+                let cells = (skipped + len).div_ceil(HEIGHT);
+                let knots: Vec<f32> = (0..=cells).map(|_| random.next_f32() - 0.5).collect();
+                let mut vector = vec![f32::NAN; len];
+                fill_column::<HEIGHT>(&mut vector, &knots, height_inv, skipped);
+                let mut scalar = vec![f32::NAN; len];
+                fill_cells(&mut scalar, &knots, height_inv, HEIGHT, skipped);
+                assert_eq!(
+                    vector.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    scalar.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "{HEIGHT}-high cells, {len} blocks from {skipped}"
+                );
+                assert_eq!(
+                    vector[0],
+                    knots[0] + (knots[1] - knots[0]) * height_inv * skipped as f32
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_cells_fill_a_column_like_single_cells() {
+        let mut random = Xoroshiro::from_seed(11);
+        check::<2>(&mut random);
+        check::<8>(&mut random);
     }
 }
