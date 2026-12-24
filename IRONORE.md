@@ -34,6 +34,11 @@ artifacts.
   `vanilla` (384 blocks) or `terrain_diffusion`, whose `scale` (1 to 6,
   default 6) sets the height, 2,096 blocks at scale 6. The overworld dimension
   type sent to clients is patched to match.
+- Generate `tectonic` worlds: `generator = "tectonic"` in `[terrain]` makes a
+  new world with the `tectonic:overworld` noise settings, which codegen builds
+  from Tectonic 3.0.29's datapack in `assets/tectonic` laid over vanilla's. The
+  world saves that name in `world_gen_settings.dat` and loads its generator
+  from it, so `[terrain]` only decides what a new world is made with.
 - Generate `terrain_diffusion` worlds from the regions ironore's
   pomme-terrain pre-generates into the world folder's `terrain-diffusion`
   directory (format in `generation/terrain_diffusion.rs`): the noise stage

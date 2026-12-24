@@ -9,6 +9,19 @@ pub enum TerrainGenerator {
     Vanilla,
     /// A heightmap from terrain-diffusion, pre-generated into the world.
     TerrainDiffusion,
+    /// Tectonic's noise router, in vanilla's 384-block overworld.
+    Tectonic,
+}
+
+impl TerrainGenerator {
+    /// The noise settings a new world saves, or `None` for vanilla's own.
+    #[must_use]
+    pub const fn noise_settings(self) -> Option<&'static str> {
+        match self {
+            Self::Vanilla | Self::TerrainDiffusion => None,
+            Self::Tectonic => Some("tectonic:overworld"),
+        }
+    }
 }
 
 /// The world's terrain generator, an ironore addition.
@@ -39,7 +52,7 @@ impl TerrainConfig {
     #[must_use]
     pub const fn overworld_height(&self) -> Option<i32> {
         match self.generator {
-            TerrainGenerator::Vanilla => None,
+            TerrainGenerator::Vanilla | TerrainGenerator::Tectonic => None,
             TerrainGenerator::TerrainDiffusion => Some(match self.scale {
                 1 => 464,
                 2 => 800,
@@ -58,5 +71,23 @@ impl TerrainConfig {
             "terrain.scale is {}; it must be 1 to 6",
             self.scale
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tectonic_is_a_vanilla_height_overworld_with_its_own_noise_settings() {
+        let terrain: TerrainConfig = toml::from_str("generator = \"tectonic\"").unwrap();
+        assert_eq!(terrain.generator, TerrainGenerator::Tectonic);
+        assert_eq!(terrain.overworld_height(), None);
+        assert_eq!(
+            terrain.generator.noise_settings(),
+            Some("tectonic:overworld")
+        );
+        assert_eq!(TerrainGenerator::Vanilla.noise_settings(), None);
+        assert_eq!(TerrainGenerator::TerrainDiffusion.noise_settings(), None);
     }
 }

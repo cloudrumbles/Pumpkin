@@ -233,10 +233,12 @@ impl Server {
                     world_path.display(),
                     basic_config.seed.0 as i64
                 );
-                let mut overworld_gen = pumpkin_world::generation::generator::VanillaGenerator::new(
-                    basic_config.seed,
-                    Dimension::OVERWORLD,
-                );
+                let mut overworld_gen =
+                    pumpkin_world::generation::generator::VanillaGenerator::new_with_settings(
+                        basic_config.seed,
+                        Dimension::OVERWORLD,
+                        basic_config.terrain.generator.noise_settings(),
+                    );
                 if let Some(terrain) = diffusion {
                     overworld_gen.use_diffusion(terrain);
                 }
