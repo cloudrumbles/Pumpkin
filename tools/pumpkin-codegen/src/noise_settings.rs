@@ -1,3 +1,4 @@
+use crate::datapack::Datapack;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use serde::Deserialize;
@@ -244,12 +245,63 @@ impl ToTokens for NoiseSettingsStruct {
     }
 }
 
+fn load_noise_settings(pack: &Datapack, name: &str) -> NoiseSettingsStruct {
+    let noise_settings: NoiseSettingsFileStruct =
+        serde_json::from_value(pack.read("noise_settings", name))
+            .expect("Failed to parse noise_settings JSON");
+
+    let aquifers_enabled =
+        noise_settings.aquifers.is_some() || noise_settings.aquifers_enabled.unwrap_or(false);
+    let ore_veins_enabled = noise_settings.ore_veins_enabled.unwrap_or(aquifers_enabled);
+
+    let spawn_target: Vec<ParameterPointStruct> = noise_settings
+        .spawn_target
+        .iter()
+        .map(RawSpawnTarget::to_parameter_point)
+        .collect();
+
+    let (def_h, def_v) = match name {
+        "end" | "floating_islands" => (2, 1),
+        _ => (1, 2),
+    };
+    let shape = GenerationShapeConfigStruct {
+        min_y: noise_settings.shape.min_y,
+        height: noise_settings.shape.height,
+        size_horizontal: if noise_settings.shape.size_horizontal != 0 {
+            noise_settings.shape.size_horizontal
+        } else {
+            def_h
+        },
+        size_vertical: if noise_settings.shape.size_vertical != 0 {
+            noise_settings.shape.size_vertical
+        } else {
+            def_v
+        },
+    };
+
+    NoiseSettingsStruct {
+        aquifers_enabled,
+        ore_veins_enabled,
+        legacy_random_source: noise_settings.legacy_random_source,
+        sea_level: noise_settings.sea_level,
+        default_fluid: noise_settings.default_fluid,
+        default_block: noise_settings.default_block,
+        shape,
+        spawn_target,
+    }
+}
+
 /// Reads noise_settings files from datapack and generates NoiseSettings constants.
 pub fn build() -> TokenStream {
     let noise_settings_dir =
         std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/noise_settings");
 
     let mut json: BTreeMap<String, NoiseSettingsStruct> = BTreeMap::new();
+    json.insert(
+        "tectonic".to_string(),
+        load_noise_settings(&Datapack::tectonic(), "overworld"),
+    );
+    let vanilla = Datapack::vanilla();
     let mut entries: Vec<_> = fs::read_dir(noise_settings_dir)
         .expect("Missing worldgen/noise_settings directory")
         .flatten()
@@ -264,50 +316,7 @@ pub fn build() -> TokenStream {
             continue;
         }
 
-        let content = fs::read_to_string(&path).expect("Failed to read noise_settings file");
-        let noise_settings: NoiseSettingsFileStruct =
-            serde_json::from_str(&content).expect("Failed to parse noise_settings JSON");
-
-        let aquifers_enabled =
-            noise_settings.aquifers.is_some() || noise_settings.aquifers_enabled.unwrap_or(false);
-        let ore_veins_enabled = noise_settings.ore_veins_enabled.unwrap_or(aquifers_enabled);
-
-        let spawn_target: Vec<ParameterPointStruct> = noise_settings
-            .spawn_target
-            .iter()
-            .map(RawSpawnTarget::to_parameter_point)
-            .collect();
-
-        let (def_h, def_v) = match stem.as_str() {
-            "end" | "floating_islands" => (2, 1),
-            _ => (1, 2),
-        };
-        let shape = GenerationShapeConfigStruct {
-            min_y: noise_settings.shape.min_y,
-            height: noise_settings.shape.height,
-            size_horizontal: if noise_settings.shape.size_horizontal != 0 {
-                noise_settings.shape.size_horizontal
-            } else {
-                def_h
-            },
-            size_vertical: if noise_settings.shape.size_vertical != 0 {
-                noise_settings.shape.size_vertical
-            } else {
-                def_v
-            },
-        };
-
-        let settings = NoiseSettingsStruct {
-            aquifers_enabled,
-            ore_veins_enabled,
-            legacy_random_source: noise_settings.legacy_random_source,
-            sea_level: noise_settings.sea_level,
-            default_fluid: noise_settings.default_fluid,
-            default_block: noise_settings.default_block,
-            shape,
-            spawn_target,
-        };
-
+        let settings = load_noise_settings(&vanilla, &stem);
         json.insert(stem, settings);
     }
 
@@ -401,6 +410,7 @@ pub fn build() -> TokenStream {
                     "overworld" => Some(&Self::OVERWORLD),
                     "amplified" => Some(&Self::AMPLIFIED),
                     "large_biomes" => Some(&Self::LARGE_BIOMES),
+                    "tectonic:overworld" => Some(&Self::TECTONIC),
                     "nether" => Some(&Self::NETHER),
                     "end" => Some(&Self::END),
                     "caves" => Some(&Self::CAVES),

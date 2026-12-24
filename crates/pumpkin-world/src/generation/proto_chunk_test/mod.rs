@@ -36,3 +36,5 @@ pub(crate) fn surface_biomes(
 
 #[cfg(test)]
 mod tall_diffusion;
+#[cfg(test)]
+mod tectonic;

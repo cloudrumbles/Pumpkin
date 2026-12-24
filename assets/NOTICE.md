@@ -28,6 +28,13 @@ This repository contains data files, protocol mappings, and game assets necessar
 
 ---
 
-### 5. Pumpkin Source Code & Plugin API
+### 5. Tectonic
+* **Files**: `assets/tectonic/`
+* **Source**: the worldgen files of the [Tectonic](https://modrinth.com/mod/tectonic) 3.0.29 datapack by Apollo, with Unix line endings.
+* **License**: MIT License (see `assets/tectonic/LICENSE`).
+
+---
+
+### 6. Pumpkin Source Code & Plugin API
 * **Server Source Code**: All original Pumpkin server source code, custom tools, and code generators are licensed under the **GNU General Public License v3.0 (GPLv3)** (see the root `LICENSE` file).
 * **Plugin API**: The `pumpkin-plugin-api` and `pumpkin-plugin-wit` crates are dual-licensed under **MIT OR Apache-2.0** to allow plugin authors to use their preferred license.

@@ -670,7 +670,9 @@ pub fn build() -> TokenStream {
             pub fn from_name(name: &str) -> Option<&'static Self> {
                 let name = name.strip_prefix("minecraft:").unwrap_or(name);
                 match name {
-                    "overworld" | "amplified" | "large_biomes" => Some(&OVERWORLD),
+                    "overworld" | "amplified" | "large_biomes" | "tectonic:overworld" => {
+                        Some(&OVERWORLD)
+                    }
                     "nether" => Some(&NETHER),
                     "end" => Some(&END),
                     "bedrock_floor" => Some(&BEDROCK_FLOOR),

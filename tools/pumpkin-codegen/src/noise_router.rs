@@ -1,9 +1,9 @@
 use std::{
     collections::BTreeMap,
-    fs,
     hash::{DefaultHasher, Hash, Hasher},
 };
 
+use crate::datapack::Datapack;
 use heck::ToShoutySnakeCase;
 
 use proc_macro2::{Punct, Spacing, Span, TokenStream};
@@ -1976,6 +1976,7 @@ struct NoiseRouterReprs {
     overworld_large_biomes: NoiseRouterRepr,
     #[serde(rename(deserialize = "amplified"))]
     overworld_amplified: NoiseRouterRepr,
+    tectonic: NoiseRouterRepr,
     nether: NoiseRouterRepr,
     end: NoiseRouterRepr,
     #[serde(rename(deserialize = "floating_islands"))]
@@ -2226,27 +2227,6 @@ impl NoiseRouterRepr {
     }
 }
 
-fn load_df_json(base_df_dir: &std::path::Path, name: &str) -> serde_json::Value {
-    let clean = name.strip_prefix("minecraft:").unwrap_or(name);
-    let path = base_df_dir.join(format!("{clean}.json"));
-    let content = fs::read_to_string(&path).unwrap_or_else(|err| {
-        panic!(
-            "Failed to read density function at {}: {err}",
-            path.display()
-        )
-    });
-    serde_json::from_str(&content).unwrap_or_else(|err| {
-        panic!(
-            "Failed to parse density function at {}: {err}",
-            path.display()
-        )
-    })
-}
-
-fn clean_noise_name(n: &str) -> String {
-    n.strip_prefix("minecraft:").unwrap_or(n).to_string()
-}
-
 fn parse_axis(s: &str) -> Axis {
     match s {
         "x" | "X" => Axis::X,
@@ -2275,7 +2255,7 @@ fn parse_metric(s: &str) -> DistanceMetric {
     }
 }
 
-fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> DensityFunctionRepr {
+fn parse_vanilla_df(pack: &Datapack, val: &serde_json::Value) -> DensityFunctionRepr {
     match val {
         serde_json::Value::Number(n) => DensityFunctionRepr::Constant {
             value: HashableF32(n.as_f64().unwrap_or(0.0) as f32),
@@ -2297,8 +2277,8 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                     value: HashableF32((0.0) as f32),
                 }
             } else {
-                let loaded = load_df_json(base_df_dir, s);
-                parse_vanilla_df(base_df_dir, &loaded)
+                let loaded = pack.read("density_function", s);
+                parse_vanilla_df(pack, &loaded)
             }
         }
         serde_json::Value::Object(obj) => {
@@ -2395,12 +2375,9 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                     }
                 }
                 "lerp" => {
-                    let alpha =
-                        parse_vanilla_df(base_df_dir, obj.get("alpha").expect("Missing alpha"));
-                    let first =
-                        parse_vanilla_df(base_df_dir, obj.get("first").expect("Missing first"));
-                    let second =
-                        parse_vanilla_df(base_df_dir, obj.get("second").expect("Missing second"));
+                    let alpha = parse_vanilla_df(pack, obj.get("alpha").expect("Missing alpha"));
+                    let first = parse_vanilla_df(pack, obj.get("first").expect("Missing first"));
+                    let second = parse_vanilla_df(pack, obj.get("second").expect("Missing second"));
                     DensityFunctionRepr::Lerp {
                         alpha: Box::new(alpha),
                         first: Box::new(first),
@@ -2419,9 +2396,9 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         .get("input")
                         .or_else(|| obj.get("argument"))
                         .expect("Missing input");
-                    let input = parse_vanilla_df(base_df_dir, input_node);
+                    let input = parse_vanilla_df(pack, input_node);
                     let multiple = if let Some(m) = obj.get("multiple") {
-                        parse_vanilla_df(base_df_dir, m)
+                        parse_vanilla_df(pack, m)
                     } else {
                         DensityFunctionRepr::Constant {
                             value: HashableF32((1.0) as f32),
@@ -2440,8 +2417,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         .get("coordinate")
                         .and_then(|v| v.as_i64())
                         .expect("Missing coordinate") as i32;
-                    let input =
-                        parse_vanilla_df(base_df_dir, obj.get("input").expect("Missing input"));
+                    let input = parse_vanilla_df(pack, obj.get("input").expect("Missing input"));
                     DensityFunctionRepr::Slice {
                         axis,
                         coordinate,
@@ -2484,8 +2460,8 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         .or_else(|| obj.get("argument2"))
                         .or_else(|| obj.get("exponent"))
                         .expect("Missing right/argument2/exponent");
-                    let arg1 = parse_vanilla_df(base_df_dir, arg1_node);
-                    let arg2 = parse_vanilla_df(base_df_dir, arg2_node);
+                    let arg1 = parse_vanilla_df(pack, arg1_node);
+                    let arg2 = parse_vanilla_df(pack, arg2_node);
                     let min_value = obj
                         .get("min_value")
                         .and_then(|v| v.as_f64())
@@ -2566,7 +2542,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         .get("argument")
                         .or_else(|| obj.get("input"))
                         .expect("Missing argument/input");
-                    let input = parse_vanilla_df(base_df_dir, input_node);
+                    let input = parse_vanilla_df(pack, input_node);
                     let min_value = obj
                         .get("min_value")
                         .and_then(|v| v.as_f64())
@@ -2589,7 +2565,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         .get("input")
                         .or_else(|| obj.get("argument"))
                         .expect("Missing input");
-                    let input = parse_vanilla_df(base_df_dir, input_node);
+                    let input = parse_vanilla_df(pack, input_node);
                     let min_val = obj
                         .get("min")
                         .or_else(|| obj.get("min_value"))
@@ -2609,8 +2585,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                     }
                 }
                 "range_choice" => {
-                    let input =
-                        parse_vanilla_df(base_df_dir, obj.get("input").expect("Missing input"));
+                    let input = parse_vanilla_df(pack, obj.get("input").expect("Missing input"));
                     let min_inc = obj
                         .get("min_inclusive")
                         .and_then(|v| v.as_f64())
@@ -2620,11 +2595,11 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         .and_then(|v| v.as_f64())
                         .unwrap_or(f64::INFINITY);
                     let when_in = parse_vanilla_df(
-                        base_df_dir,
+                        pack,
                         obj.get("when_in_range").expect("Missing when_in_range"),
                     );
                     let when_out = parse_vanilla_df(
-                        base_df_dir,
+                        pack,
                         obj.get("when_out_of_range")
                             .expect("Missing when_out_of_range"),
                     );
@@ -2639,8 +2614,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                     }
                 }
                 "interval_select" => {
-                    let input =
-                        parse_vanilla_df(base_df_dir, obj.get("input").expect("Missing input"));
+                    let input = parse_vanilla_df(pack, obj.get("input").expect("Missing input"));
                     let thresholds: Vec<HashableF32> = obj
                         .get("thresholds")
                         .and_then(|v| v.as_array())
@@ -2653,7 +2627,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         .and_then(|v| v.as_array())
                         .expect("Missing functions array")
                         .iter()
-                        .map(|v| parse_vanilla_df(base_df_dir, v))
+                        .map(|v| parse_vanilla_df(pack, v))
                         .collect();
 
                     DensityFunctionRepr::IntervalSelect {
@@ -2664,7 +2638,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                 }
                 "spline" => {
                     let spline_node = obj.get("spline").expect("Missing spline");
-                    let spline = parse_vanilla_spline(base_df_dir, spline_node);
+                    let spline = parse_vanilla_spline(pack, spline_node);
                     let min_value = obj
                         .get("min_value")
                         .and_then(|v| v.as_f64())
@@ -2695,18 +2669,15 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         || obj.contains_key("shift_y")
                         || obj.contains_key("shift_z")
                     {
-                        let shift_x =
-                            parse_vanilla_df(base_df_dir, obj.get("shift_x").unwrap_or(&zero));
-                        let shift_y =
-                            parse_vanilla_df(base_df_dir, obj.get("shift_y").unwrap_or(&zero));
-                        let shift_z =
-                            parse_vanilla_df(base_df_dir, obj.get("shift_z").unwrap_or(&zero));
+                        let shift_x = parse_vanilla_df(pack, obj.get("shift_x").unwrap_or(&zero));
+                        let shift_y = parse_vanilla_df(pack, obj.get("shift_y").unwrap_or(&zero));
+                        let shift_z = parse_vanilla_df(pack, obj.get("shift_z").unwrap_or(&zero));
                         DensityFunctionRepr::ShiftedNoise {
                             shift_x: Box::new(shift_x),
                             shift_y: Box::new(shift_y),
                             shift_z: Box::new(shift_z),
                             data: ShiftedNoiseData {
-                                noise_id: clean_noise_name(noise_name),
+                                noise_id: pack.noise_constant(noise_name),
                                 xz_scale: HashableF64(xz_scale),
                                 y_scale: HashableF64(y_scale),
                             },
@@ -2714,7 +2685,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                     } else {
                         DensityFunctionRepr::Noise {
                             data: NoiseData {
-                                noise_id: clean_noise_name(noise_name),
+                                noise_id: pack.noise_constant(noise_name),
                                 xz_scale: HashableF64(xz_scale),
                                 y_scale: HashableF64(y_scale),
                             },
@@ -2723,11 +2694,11 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                 }
                 "shifted_noise" => {
                     let shift_x =
-                        parse_vanilla_df(base_df_dir, obj.get("shift_x").expect("Missing shift_x"));
+                        parse_vanilla_df(pack, obj.get("shift_x").expect("Missing shift_x"));
                     let shift_y =
-                        parse_vanilla_df(base_df_dir, obj.get("shift_y").expect("Missing shift_y"));
+                        parse_vanilla_df(pack, obj.get("shift_y").expect("Missing shift_y"));
                     let shift_z =
-                        parse_vanilla_df(base_df_dir, obj.get("shift_z").expect("Missing shift_z"));
+                        parse_vanilla_df(pack, obj.get("shift_z").expect("Missing shift_z"));
                     let noise_name = obj
                         .get("noise")
                         .and_then(|v| v.as_str())
@@ -2739,7 +2710,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         shift_y: Box::new(shift_y),
                         shift_z: Box::new(shift_z),
                         data: ShiftedNoiseData {
-                            noise_id: clean_noise_name(noise_name),
+                            noise_id: pack.noise_constant(noise_name),
                             xz_scale: HashableF64(xz_scale),
                             y_scale: HashableF64(y_scale),
                         },
@@ -2752,7 +2723,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         .and_then(|v| v.as_str())
                         .expect("Missing noise");
                     DensityFunctionRepr::ShiftA {
-                        noise_id: clean_noise_name(offset_noise),
+                        noise_id: pack.noise_constant(offset_noise),
                     }
                 }
                 "shift_b" => {
@@ -2762,7 +2733,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         .and_then(|v| v.as_str())
                         .expect("Missing noise");
                     DensityFunctionRepr::ShiftB {
-                        noise_id: clean_noise_name(offset_noise),
+                        noise_id: pack.noise_constant(offset_noise),
                     }
                 }
                 "shift" => {
@@ -2772,14 +2743,14 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                         .and_then(|v| v.as_str())
                         .expect("Missing noise");
                     DensityFunctionRepr::ShiftA {
-                        noise_id: clean_noise_name(offset_noise),
+                        noise_id: pack.noise_constant(offset_noise),
                     }
                 }
                 "blend_alpha" => DensityFunctionRepr::BlendAlpha,
                 "blend_offset" => DensityFunctionRepr::BlendOffset,
                 "blend_density" => {
                     let input = parse_vanilla_df(
-                        base_df_dir,
+                        pack,
                         obj.get("input")
                             .or_else(|| obj.get("argument"))
                             .expect("Missing input/argument"),
@@ -2793,7 +2764,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                 "cache" | "interpolated" | "flat_cache" | "cache_flat" | "cache_2d"
                 | "cache_once" | "cache_all_in_cell" => {
                     let input = parse_vanilla_df(
-                        base_df_dir,
+                        pack,
                         obj.get("input")
                             .or_else(|| obj.get("argument"))
                             .expect("Missing input/argument"),
@@ -2821,9 +2792,9 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                 }
                 "find_top_surface" | "weird_utility_density" => {
                     let density =
-                        parse_vanilla_df(base_df_dir, obj.get("density").expect("Missing density"));
+                        parse_vanilla_df(pack, obj.get("density").expect("Missing density"));
                     let upper_bound = parse_vanilla_df(
-                        base_df_dir,
+                        pack,
                         obj.get("upper_bound").expect("Missing upper_bound"),
                     );
                     let lower_bound = obj
@@ -2848,7 +2819,7 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
     }
 }
 
-fn parse_vanilla_spline(base_df_dir: &std::path::Path, val: &serde_json::Value) -> SplineRepr {
+fn parse_vanilla_spline(pack: &Datapack, val: &serde_json::Value) -> SplineRepr {
     if let Some(n) = val.as_f64() {
         return SplineRepr::Fixed {
             value: HashableF32(n as f32),
@@ -2856,10 +2827,10 @@ fn parse_vanilla_spline(base_df_dir: &std::path::Path, val: &serde_json::Value) 
     }
     if let Some(obj) = val.as_object() {
         if obj.contains_key("value") && !obj.contains_key("points") {
-            return parse_vanilla_spline(base_df_dir, &obj["value"]);
+            return parse_vanilla_spline(pack, &obj["value"]);
         }
         let loc_fn = parse_vanilla_df(
-            base_df_dir,
+            pack,
             obj.get("coordinate").expect("Missing coordinate in spline"),
         );
         let points = obj
@@ -2873,7 +2844,7 @@ fn parse_vanilla_spline(base_df_dir: &std::path::Path, val: &serde_json::Value) 
 
         for pt in points {
             locations.push(HashableF32(pt["location"].as_f64().unwrap() as f32));
-            values.push(parse_vanilla_spline(base_df_dir, &pt["value"]));
+            values.push(parse_vanilla_spline(pack, &pt["value"]));
             derivatives.push(HashableF32(pt["derivative"].as_f64().unwrap() as f32));
         }
 
@@ -2887,20 +2858,8 @@ fn parse_vanilla_spline(base_df_dir: &std::path::Path, val: &serde_json::Value) 
     panic!("Unsupported spline node: {val:?}");
 }
 
-fn load_vanilla_noise_router(
-    base_ns_dir: &std::path::Path,
-    base_df_dir: &std::path::Path,
-    dim_name: &str,
-) -> NoiseRouterRepr {
-    let path = base_ns_dir.join(format!("{dim_name}.json"));
-    let content = fs::read_to_string(&path)
-        .unwrap_or_else(|err| panic!("Failed to read noise_settings at {}: {err}", path.display()));
-    let val: serde_json::Value = serde_json::from_str(&content).unwrap_or_else(|err| {
-        panic!(
-            "Failed to parse noise_settings at {}: {err}",
-            path.display()
-        )
-    });
+fn load_noise_router(pack: &Datapack, dim_name: &str) -> NoiseRouterRepr {
+    let val = pack.read("noise_settings", dim_name);
     let nr = val
         .get("noise_router")
         .expect("Missing noise_router in noise_settings");
@@ -2962,42 +2921,40 @@ fn load_vanilla_noise_router(
     });
 
     NoiseRouterRepr {
-        barrier_noise: parse_vanilla_df(base_df_dir, barrier),
-        fluid_level_floodedness_noise: parse_vanilla_df(base_df_dir, fluid_level_floodedness),
-        fluid_level_spread_noise: parse_vanilla_df(base_df_dir, fluid_level_spread),
-        lava_noise: parse_vanilla_df(base_df_dir, lava),
-        temperature: parse_vanilla_df(base_df_dir, nr.get("temperature").unwrap_or(&zero)),
-        vegetation: parse_vanilla_df(base_df_dir, nr.get("vegetation").unwrap_or(&zero)),
-        continents: parse_vanilla_df(base_df_dir, nr.get("continents").unwrap_or(&zero)),
-        erosion: parse_vanilla_df(base_df_dir, nr.get("erosion").unwrap_or(&zero)),
-        depth: parse_vanilla_df(base_df_dir, nr.get("depth").unwrap_or(&zero)),
-        ridges: parse_vanilla_df(base_df_dir, nr.get("ridges").unwrap_or(&zero)),
-        preliminary_surface_level: parse_vanilla_df(base_df_dir, preliminary_surface_level),
-        final_density: parse_vanilla_df(base_df_dir, nr.get("final_density").unwrap_or(&zero)),
-        vein_toggle: parse_vanilla_df(base_df_dir, &vein_toggle),
-        vein_ridged: parse_vanilla_df(base_df_dir, &vein_ridged),
-        vein_gap: parse_vanilla_df(base_df_dir, &vein_gap),
+        barrier_noise: parse_vanilla_df(pack, barrier),
+        fluid_level_floodedness_noise: parse_vanilla_df(pack, fluid_level_floodedness),
+        fluid_level_spread_noise: parse_vanilla_df(pack, fluid_level_spread),
+        lava_noise: parse_vanilla_df(pack, lava),
+        temperature: parse_vanilla_df(pack, nr.get("temperature").unwrap_or(&zero)),
+        vegetation: parse_vanilla_df(pack, nr.get("vegetation").unwrap_or(&zero)),
+        continents: parse_vanilla_df(pack, nr.get("continents").unwrap_or(&zero)),
+        erosion: parse_vanilla_df(pack, nr.get("erosion").unwrap_or(&zero)),
+        depth: parse_vanilla_df(pack, nr.get("depth").unwrap_or(&zero)),
+        ridges: parse_vanilla_df(pack, nr.get("ridges").unwrap_or(&zero)),
+        preliminary_surface_level: parse_vanilla_df(pack, preliminary_surface_level),
+        final_density: parse_vanilla_df(pack, nr.get("final_density").unwrap_or(&zero)),
+        vein_toggle: parse_vanilla_df(pack, &vein_toggle),
+        vein_ridged: parse_vanilla_df(pack, &vein_ridged),
+        vein_gap: parse_vanilla_df(pack, &vein_gap),
     }
 }
 
-fn load_vanilla_noise_routers() -> NoiseRouterReprs {
-    let base_ns_dir =
-        std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/noise_settings");
-    let base_df_dir =
-        std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/density_function");
+fn load_noise_routers() -> NoiseRouterReprs {
+    let vanilla = Datapack::vanilla();
 
-    let overworld = load_vanilla_noise_router(base_ns_dir, base_df_dir, "overworld");
-    let overworld_large_biomes =
-        load_vanilla_noise_router(base_ns_dir, base_df_dir, "large_biomes");
-    let overworld_amplified = load_vanilla_noise_router(base_ns_dir, base_df_dir, "amplified");
-    let nether = load_vanilla_noise_router(base_ns_dir, base_df_dir, "nether");
-    let end = load_vanilla_noise_router(base_ns_dir, base_df_dir, "end");
-    let end_islands = load_vanilla_noise_router(base_ns_dir, base_df_dir, "floating_islands");
+    let overworld = load_noise_router(&vanilla, "overworld");
+    let overworld_large_biomes = load_noise_router(&vanilla, "large_biomes");
+    let overworld_amplified = load_noise_router(&vanilla, "amplified");
+    let tectonic = load_noise_router(&Datapack::tectonic(), "overworld");
+    let nether = load_noise_router(&vanilla, "nether");
+    let end = load_noise_router(&vanilla, "end");
+    let end_islands = load_noise_router(&vanilla, "floating_islands");
 
     NoiseRouterReprs {
         overworld,
         overworld_large_biomes,
         overworld_amplified,
+        tectonic,
         nether,
         end,
         end_islands,
@@ -3006,7 +2963,7 @@ fn load_vanilla_noise_routers() -> NoiseRouterReprs {
 
 /// Reads vanilla datapack noise_settings and density_function files and emits the complete noise-router constants `TokenStream`.
 pub fn build() -> TokenStream {
-    let mut reprs: NoiseRouterReprs = load_vanilla_noise_routers();
+    let mut reprs: NoiseRouterReprs = load_noise_routers();
 
     let _ = reprs.end_islands;
 
@@ -3018,6 +2975,7 @@ pub fn build() -> TokenStream {
     let (large_biomes_router, large_biomes_compiled) = reprs
         .overworld_large_biomes
         .into_token_stream_compiled("large_biomes");
+    let (tectonic_router, _) = reprs.tectonic.into_token_stream_compiled("tectonic");
     let (nether_router, nether_compiled) = reprs.nether.into_token_stream_compiled("nether");
     let (end_router, end_compiled) = reprs.end.into_token_stream_compiled("end");
 
@@ -3415,6 +3373,7 @@ pub fn build() -> TokenStream {
         pub const OVERWORLD_BASE_NOISE_ROUTER: BaseNoiseRouters = #overworld_router;
         pub const AMPLIFIED_BASE_NOISE_ROUTER: BaseNoiseRouters = #amplified_router;
         pub const LARGE_BIOMES_BASE_NOISE_ROUTER: BaseNoiseRouters = #large_biomes_router;
+        pub const TECTONIC_BASE_NOISE_ROUTER: BaseNoiseRouters = #tectonic_router;
         pub const NETHER_BASE_NOISE_ROUTER: BaseNoiseRouters = #nether_router;
         pub const END_BASE_NOISE_ROUTER: BaseNoiseRouters = #end_router;
 
@@ -3426,6 +3385,7 @@ pub fn build() -> TokenStream {
                     "overworld" => Some(&OVERWORLD_BASE_NOISE_ROUTER),
                     "amplified" => Some(&AMPLIFIED_BASE_NOISE_ROUTER),
                     "large_biomes" => Some(&LARGE_BIOMES_BASE_NOISE_ROUTER),
+                    "tectonic:overworld" => Some(&TECTONIC_BASE_NOISE_ROUTER),
                     "nether" => Some(&NETHER_BASE_NOISE_ROUTER),
                     "end" => Some(&END_BASE_NOISE_ROUTER),
                     _ => None,

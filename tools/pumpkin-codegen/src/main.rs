@@ -43,6 +43,7 @@ mod configured_feature;
 mod context_provider;
 mod damage_type;
 pub mod data_component;
+mod datapack;
 mod decorated_pot_pattern;
 mod dimension;
 mod dye_color;

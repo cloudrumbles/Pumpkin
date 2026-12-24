@@ -1,5 +1,4 @@
-use std::{collections::BTreeMap, fs};
-
+use crate::datapack::Datapack;
 use proc_macro2::TokenStream;
 use pumpkin_util::DoublePerlinNoiseParametersCodec;
 use quote::{format_ident, quote};
@@ -28,50 +27,23 @@ impl From<NoiseParameterJson> for DoublePerlinNoiseParametersCodec {
     }
 }
 
-fn collect_noise_files(
-    base: &std::path::Path,
-    dir: &std::path::Path,
-    result: &mut BTreeMap<String, DoublePerlinNoiseParametersCodec>,
-) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_noise_files(base, &path, result);
-        } else if path.extension().is_some_and(|ext| ext == "json") {
-            let rel = path.strip_prefix(base).unwrap();
-            let rel_str = rel
-                .with_extension("")
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            let key = format!("minecraft:{rel_str}");
-            let content = fs::read_to_string(&path).expect("Failed to read noise file");
-            let param: DoublePerlinNoiseParametersCodec =
-                serde_json::from_str::<NoiseParameterJson>(&content)
-                    .expect("Failed to parse noise parameter JSON")
-                    .into();
-            result.insert(key, param);
-        }
-    }
-}
-
 pub fn build() -> TokenStream {
-    let dir = std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/noise");
-    let mut json: BTreeMap<String, DoublePerlinNoiseParametersCodec> = BTreeMap::new();
-    collect_noise_files(dir, dir, &mut json);
+    let parameters: Vec<(String, String, DoublePerlinNoiseParametersCodec)> =
+        [Datapack::vanilla(), Datapack::tectonic()]
+            .iter()
+            .flat_map(|pack| {
+                pack.own_noises().into_iter().map(|(id, json)| {
+                    let parameter: NoiseParameterJson =
+                        serde_json::from_value(json).expect("Failed to parse noise parameter JSON");
+                    (pack.noise_constant(&id), id, parameter.into())
+                })
+            })
+            .collect();
 
     let mut variants = TokenStream::new();
     let mut match_variants = TokenStream::new();
 
-    for (i, (raw_name, parameter)) in json.iter().enumerate() {
-        let name = raw_name
-            .strip_prefix("minecraft:")
-            .unwrap()
-            .replace("/", "_");
+    for (i, (name, raw_name, parameter)) in parameters.iter().enumerate() {
         let name_ident = format_ident!("{}", name.to_uppercase());
 
         // 1. MD5 Pre-calculation
@@ -99,7 +71,7 @@ pub fn build() -> TokenStream {
             #name => &Self::#name_ident,
         }]);
     }
-    let count = json.len();
+    let count = parameters.len();
 
     quote! {
         pub struct DoublePerlinNoiseParameters {

@@ -225,6 +225,40 @@ impl NoiseSettings {
             },
         ],
     };
+    pub const TECTONIC: NoiseSettings = NoiseSettings {
+        aquifers_enabled: true,
+        ore_veins_enabled: true,
+        legacy_random_source: false,
+        sea_level: 63i32,
+        default_fluid: crate::Block::WATER.default_state,
+        shape: GenerationShapeConfig {
+            min_y: -64i8,
+            height: 384u16,
+            size_horizontal: 1u8,
+            size_vertical: 2u8,
+        },
+        default_block: crate::Block::STONE.default_state,
+        spawn_target: &[
+            crate::biome::ParameterPoint {
+                temperature: crate::biome::Parameter::new(-10000i64, 10000i64),
+                humidity: crate::biome::Parameter::new(-10000i64, 10000i64),
+                continentalness: crate::biome::Parameter::new(-1100i64, 10000i64),
+                erosion: crate::biome::Parameter::new(-10000i64, 10000i64),
+                depth: crate::biome::Parameter::new(0i64, 0i64),
+                weirdness: crate::biome::Parameter::new(-10000i64, -1600i64),
+                offset: 0i64,
+            },
+            crate::biome::ParameterPoint {
+                temperature: crate::biome::Parameter::new(-10000i64, 10000i64),
+                humidity: crate::biome::Parameter::new(-10000i64, 10000i64),
+                continentalness: crate::biome::Parameter::new(-1100i64, 10000i64),
+                erosion: crate::biome::Parameter::new(-10000i64, 10000i64),
+                depth: crate::biome::Parameter::new(0i64, 0i64),
+                weirdness: crate::biome::Parameter::new(1600i64, 10000i64),
+                offset: 0i64,
+            },
+        ],
+    };
     #[must_use]
     pub fn from_name(name: &str) -> Option<&'static Self> {
         let name = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -232,6 +266,7 @@ impl NoiseSettings {
             "overworld" => Some(&Self::OVERWORLD),
             "amplified" => Some(&Self::AMPLIFIED),
             "large_biomes" => Some(&Self::LARGE_BIOMES),
+            "tectonic:overworld" => Some(&Self::TECTONIC),
             "nether" => Some(&Self::NETHER),
             "end" => Some(&Self::END),
             "caves" => Some(&Self::CAVES),

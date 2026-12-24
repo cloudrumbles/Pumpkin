@@ -8,7 +8,7 @@ pub struct DoublePerlinNoiseParameters {
     pub string_hash: i32,
 }
 impl DoublePerlinNoiseParameters {
-    pub const COUNT: usize = 64usize;
+    pub const COUNT: usize = 96usize;
     pub const fn new(
         id: usize,
         first_octave: i32,
@@ -96,6 +96,42 @@ impl DoublePerlinNoiseParameters {
             "temperature_large" => &Self::TEMPERATURE_LARGE,
             "vegetation" => &Self::VEGETATION,
             "vegetation_large" => &Self::VEGETATION_LARGE,
+            "tectonic_minecraft_continentalness" => &Self::TECTONIC_MINECRAFT_CONTINENTALNESS,
+            "tectonic_minecraft_erosion" => &Self::TECTONIC_MINECRAFT_EROSION,
+            "tectonic_minecraft_ridge" => &Self::TECTONIC_MINECRAFT_RIDGE,
+            "tectonic_blend_alpha" => &Self::TECTONIC_BLEND_ALPHA,
+            "tectonic_island_continents_a" => &Self::TECTONIC_ISLAND_CONTINENTS_A,
+            "tectonic_island_continents_b" => &Self::TECTONIC_ISLAND_CONTINENTS_B,
+            "tectonic_island_erosion" => &Self::TECTONIC_ISLAND_EROSION,
+            "tectonic_island_ridge" => &Self::TECTONIC_ISLAND_RIDGE,
+            "tectonic_lava_tunnel_offset" => &Self::TECTONIC_LAVA_TUNNEL_OFFSET,
+            "tectonic_lava_tunnel_ridges" => &Self::TECTONIC_LAVA_TUNNEL_RIDGES,
+            "tectonic_lava_tunnel_shift_x" => &Self::TECTONIC_LAVA_TUNNEL_SHIFT_X,
+            "tectonic_lava_tunnel_shift_z" => &Self::TECTONIC_LAVA_TUNNEL_SHIFT_Z,
+            "tectonic_mountain_ridges_base" => &Self::TECTONIC_MOUNTAIN_RIDGES_BASE,
+            "tectonic_mountain_ridges_detailed" => &Self::TECTONIC_MOUNTAIN_RIDGES_DETAILED,
+            "tectonic_mountain_ridges_weathering" => &Self::TECTONIC_MOUNTAIN_RIDGES_WEATHERING,
+            "tectonic_ocean1" => &Self::TECTONIC_OCEAN1,
+            "tectonic_ocean2" => &Self::TECTONIC_OCEAN2,
+            "tectonic_region_club_badlands_ridge" => &Self::TECTONIC_REGION_CLUB_BADLANDS_RIDGE,
+            "tectonic_region_diamond_dune_base" => &Self::TECTONIC_REGION_DIAMOND_DUNE_BASE,
+            "tectonic_region_diamond_dune_offset" => &Self::TECTONIC_REGION_DIAMOND_DUNE_OFFSET,
+            "tectonic_region_diamond_wetland" => &Self::TECTONIC_REGION_DIAMOND_WETLAND,
+            "tectonic_region_heart_jungle_pillar" => &Self::TECTONIC_REGION_HEART_JUNGLE_PILLAR,
+            "tectonic_region_heart_rolling_hills" => &Self::TECTONIC_REGION_HEART_ROLLING_HILLS,
+            "tectonic_region_height_multiplier" => &Self::TECTONIC_REGION_HEIGHT_MULTIPLIER,
+            "tectonic_region_selector" => &Self::TECTONIC_REGION_SELECTOR,
+            "tectonic_region_spade_lower_tier" => &Self::TECTONIC_REGION_SPADE_LOWER_TIER,
+            "tectonic_region_spade_upper_tier" => &Self::TECTONIC_REGION_SPADE_UPPER_TIER,
+            "tectonic_river_lanterns" => &Self::TECTONIC_RIVER_LANTERNS,
+            "tectonic_underground_river_density_additive" => {
+                &Self::TECTONIC_UNDERGROUND_RIVER_DENSITY_ADDITIVE
+            }
+            "tectonic_underground_river_height" => &Self::TECTONIC_UNDERGROUND_RIVER_HEIGHT,
+            "tectonic_underground_river_roof_sharpness" => {
+                &Self::TECTONIC_UNDERGROUND_RIVER_ROOF_SHARPNESS
+            }
+            "tectonic_underground_river_y_offset" => &Self::TECTONIC_UNDERGROUND_RIVER_Y_OFFSET,
             _ => return None,
         })
     }
@@ -641,4 +677,290 @@ impl DoublePerlinNoiseParameters {
         13502879989887892011u64,
         2101059319i32,
     );
+    pub const TECTONIC_MINECRAFT_CONTINENTALNESS: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            64usize,
+            -10i32,
+            &[1.75f64, 1f64, 2f64, 3f64, 2f64, 2f64, 1f64],
+            9477944837549565538u64,
+            12656866088844454061u64,
+            -48307223i32,
+        );
+    pub const TECTONIC_MINECRAFT_EROSION: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            65usize,
+            -10i32,
+            &[
+                2f64, 1.75f64, 1.5f64, 1.5f64, 1.3f64, 1f64, 1f64, 1f64, 1f64,
+            ],
+            14998273076172386264u64,
+            5157273775208757888u64,
+            1599606346i32,
+        );
+    pub const TECTONIC_MINECRAFT_RIDGE: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            66usize,
+            -8i32,
+            &[1f64, 2f64, 1f64],
+            17278323085305457460u64,
+            2012804684704589034u64,
+            -1135210850i32,
+        );
+    pub const TECTONIC_BLEND_ALPHA: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
+        67usize,
+        -6i32,
+        &[1f64, 2f64, 1.4f64, 0f64],
+        16875714502818456517u64,
+        15726598368792399580u64,
+        909687761i32,
+    );
+    pub const TECTONIC_ISLAND_CONTINENTS_A: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            68usize,
+            -8i32,
+            &[2f64, 1f64, 2f64, 3f64, 2f64, 2f64, 1f64, 1f64, 1f64],
+            10647050842458969497u64,
+            3240312982260799257u64,
+            -2031150596i32,
+        );
+    pub const TECTONIC_ISLAND_CONTINENTS_B: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            69usize,
+            -8i32,
+            &[2f64, 1f64, 2f64, 3f64, 2f64, 2f64, 1f64, 1f64, 1f64],
+            8701989917839840181u64,
+            7097943708307579475u64,
+            -2031150595i32,
+        );
+    pub const TECTONIC_ISLAND_EROSION: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            70usize,
+            -9i32,
+            &[1f64, 1f64, 0f64, 1f64, 1f64],
+            18417748298730390594u64,
+            10990014696883992732u64,
+            -456074852i32,
+        );
+    pub const TECTONIC_ISLAND_RIDGE: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
+        71usize,
+        -7i32,
+        &[1f64, 2f64, 1f64, 0f64, 0f64, 0f64],
+        1127672171552852896u64,
+        8821472813519381766u64,
+        -1043495312i32,
+    );
+    pub const TECTONIC_LAVA_TUNNEL_OFFSET: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            72usize,
+            -8i32,
+            &[1f64, 1f64, 1f64],
+            16773474482419109378u64,
+            17351217729702104345u64,
+            -63695366i32,
+        );
+    pub const TECTONIC_LAVA_TUNNEL_RIDGES: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            73usize,
+            -9i32,
+            &[1f64, 1f64],
+            569630715691802561u64,
+            15734793648781259903u64,
+            24891535i32,
+        );
+    pub const TECTONIC_LAVA_TUNNEL_SHIFT_X: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            74usize,
+            -4i32,
+            &[1f64, 1f64],
+            13482863741671188114u64,
+            2418489388477916532u64,
+            1635113844i32,
+        );
+    pub const TECTONIC_LAVA_TUNNEL_SHIFT_Z: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            75usize,
+            -4i32,
+            &[1f64, 1f64],
+            6357418682606241458u64,
+            7008749026738423993u64,
+            1635113846i32,
+        );
+    pub const TECTONIC_MOUNTAIN_RIDGES_BASE: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            76usize,
+            -8i32,
+            &[1f64, 0.2f64],
+            9051266731764913935u64,
+            3420832919481761129u64,
+            164856805i32,
+        );
+    pub const TECTONIC_MOUNTAIN_RIDGES_DETAILED: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            77usize,
+            -7i32,
+            &[0.2f64, 1f64],
+            10960840820390467373u64,
+            3928881042736095198u64,
+            -805427260i32,
+        );
+    pub const TECTONIC_MOUNTAIN_RIDGES_WEATHERING: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            78usize,
+            -4i32,
+            &[1f64, 0f64],
+            5102598446894413017u64,
+            11763237482942437669u64,
+            534071682i32,
+        );
+    pub const TECTONIC_OCEAN1: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
+        79usize,
+        -6i32,
+        &[1f64, 1f64, 1f64],
+        12805311604682747330u64,
+        13664628238637414224u64,
+        -819267982i32,
+    );
+    pub const TECTONIC_OCEAN2: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
+        80usize,
+        -6i32,
+        &[1f64, 1f64, 0f64, 1f64],
+        12947715082396847292u64,
+        11693355585513082310u64,
+        -819267981i32,
+    );
+    pub const TECTONIC_REGION_CLUB_BADLANDS_RIDGE: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            81usize,
+            -8i32,
+            &[1f64, 2f64, 1f64],
+            10999848211736040318u64,
+            16128559198199479561u64,
+            -1372853428i32,
+        );
+    pub const TECTONIC_REGION_DIAMOND_DUNE_BASE: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            82usize,
+            -7i32,
+            &[0.5f64],
+            3608065823741903632u64,
+            18280651203642160241u64,
+            784562961i32,
+        );
+    pub const TECTONIC_REGION_DIAMOND_DUNE_OFFSET: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            83usize,
+            -11i32,
+            &[1f64],
+            5932308230402838144u64,
+            1691819529600393078u64,
+            -1572812589i32,
+        );
+    pub const TECTONIC_REGION_DIAMOND_WETLAND: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            84usize,
+            -6i32,
+            &[0.6f64, 1.7f64, 1.2f64, 1f64],
+            13049922888171964466u64,
+            7198008833885573726u64,
+            -469356294i32,
+        );
+    pub const TECTONIC_REGION_HEART_JUNGLE_PILLAR: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            85usize,
+            -8i32,
+            &[1f64, 1f64],
+            17645057206346344836u64,
+            13870540075759317292u64,
+            1511628103i32,
+        );
+    pub const TECTONIC_REGION_HEART_ROLLING_HILLS: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            86usize,
+            -6i32,
+            &[1f64, 1.6f64, 1.2f64, 1f64, 2f64],
+            4230988523959921732u64,
+            2563611390914725240u64,
+            -1343550413i32,
+        );
+    pub const TECTONIC_REGION_HEIGHT_MULTIPLIER: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            87usize,
+            -8i32,
+            &[1f64, 2f64, 1f64],
+            3583298865225103449u64,
+            12840743402123421897u64,
+            -813664451i32,
+        );
+    pub const TECTONIC_REGION_SELECTOR: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            88usize,
+            -11i32,
+            &[1f64, 2.1f64, 1.5f64, 1.7f64, 1.4f64, 2f64, 2f64],
+            7124853273490205044u64,
+            15928671174180035408u64,
+            827994107i32,
+        );
+    pub const TECTONIC_REGION_SPADE_LOWER_TIER: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            89usize,
+            -8i32,
+            &[1.4f64, 2f64, 1f64],
+            5836958162955940360u64,
+            15256464587108579758u64,
+            -1530454106i32,
+        );
+    pub const TECTONIC_REGION_SPADE_UPPER_TIER: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            90usize,
+            -8i32,
+            &[1.4f64, 2f64, 1f64],
+            77643557957998583u64,
+            14298053359204823242u64,
+            -126333275i32,
+        );
+    pub const TECTONIC_RIVER_LANTERNS: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            91usize,
+            -8i32,
+            &[2f64],
+            2960148941856010175u64,
+            6823751584106034930u64,
+            -145939201i32,
+        );
+    pub const TECTONIC_UNDERGROUND_RIVER_DENSITY_ADDITIVE: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            92usize,
+            -5i32,
+            &[1f64, 1.5f64, 1f64, 1f64],
+            1657703539358650165u64,
+            17351289495547175663u64,
+            -249859131i32,
+        );
+    pub const TECTONIC_UNDERGROUND_RIVER_HEIGHT: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            93usize,
+            -8i32,
+            &[1f64, 1f64, 1f64, 1f64],
+            9826049558285509015u64,
+            3180208771315970551u64,
+            1750237737i32,
+        );
+    pub const TECTONIC_UNDERGROUND_RIVER_ROOF_SHARPNESS: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            94usize,
+            -8i32,
+            &[1f64, 2f64, 1.5f64, 1f64, 1f64],
+            13082456454081674996u64,
+            9806616050667263435u64,
+            259466904i32,
+        );
+    pub const TECTONIC_UNDERGROUND_RIVER_Y_OFFSET: DoublePerlinNoiseParameters =
+        DoublePerlinNoiseParameters::new(
+            95usize,
+            -8i32,
+            &[1f64, 1f64, 1f64, 1f64],
+            9431100073928013990u64,
+            16517241230292982943u64,
+            1349996443i32,
+        );
 }
