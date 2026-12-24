@@ -226,7 +226,7 @@ impl VanillaGenerator {
         let base = settings_name
             .and_then(BaseNoiseRouters::from_name)
             .unwrap_or_else(|| BaseNoiseRouters::from_dimension(&dimension));
-        let terrain_cache = TerrainCache::from_random(&random_config);
+        let terrain_cache = TerrainCache::new(&random_config, surface_rule);
 
         let default_block = settings.default_block;
         let base_router = ProtoNoiseRouters::generate(base, &random_config);

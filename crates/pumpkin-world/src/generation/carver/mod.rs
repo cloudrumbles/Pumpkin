@@ -12,7 +12,7 @@ use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 use crate::generation::noise::router::surface_height_sampler::SurfaceHeightEstimateSampler;
 use crate::generation::surface::rule::try_apply_material_rule;
 use crate::generation::surface::terrain::SurfaceTerrainBuilder;
-use crate::generation::surface::{MaterialRuleContext, steep_material_condition};
+use crate::generation::surface::{MaterialRuleContext, ThresholdNoises, steep_material_condition};
 use crate::generation::{biome_coords, section_coords};
 use pumpkin_data::block_state::BlockState;
 use pumpkin_data::carver::{CarverAdditionalConfig, CarverConfig};
@@ -59,6 +59,7 @@ pub struct CarvingContext<'a> {
     pub random_config: &'a GlobalRandomConfig,
     pub surface_noise: &'a DoublePerlinNoiseSampler,
     pub secondary_noise: &'a DoublePerlinNoiseSampler,
+    pub threshold_noises: &'a ThresholdNoises,
     pub terrain_builder: &'a SurfaceTerrainBuilder,
     pub sea_level: i32,
     pub default_block: &'static BlockState,
@@ -93,6 +94,7 @@ impl CarvingContext<'_> {
             self.terrain_builder,
             self.surface_noise,
             self.secondary_noise,
+            self.threshold_noises,
             self.sea_level,
         );
         context.init_horizontal(x, z);
@@ -312,6 +314,7 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
             random_config: &generator.random_config,
             surface_noise: &generator.terrain_cache.surface_noise,
             secondary_noise: &generator.terrain_cache.secondary_noise,
+            threshold_noises: &generator.terrain_cache.threshold_noises,
             terrain_builder: &generator.terrain_cache.terrain_builder,
             sea_level: generator.settings.sea_level,
             default_block: generator.settings.default_block,
@@ -515,6 +518,7 @@ fn with_carve_run_options<F>(
         random_config: &generator.random_config,
         surface_noise: &generator.terrain_cache.surface_noise,
         secondary_noise: &generator.terrain_cache.secondary_noise,
+        threshold_noises: &generator.terrain_cache.threshold_noises,
         terrain_builder: &generator.terrain_cache.terrain_builder,
         sea_level: generator.settings.sea_level,
         default_block: generator.settings.default_block,

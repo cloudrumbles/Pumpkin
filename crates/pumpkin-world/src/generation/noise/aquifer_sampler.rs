@@ -19,7 +19,7 @@ use crate::generation::{
     section_coords,
 };
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct FluidLevel {
     max_y: i32,
     block: &'static Block,
@@ -153,7 +153,7 @@ impl<'a> CarverAquiferSampler<'a> {
             .get_or_insert_with(|| ChunkNoiseRouter::generate_aquifer(self.base_router));
         let (state, should_schedule_fluid_update) =
             self.aquifer
-                .apply_internal(router, pos, height_estimator, density);
+                .apply_internal::<true>(router, pos, height_estimator, density);
 
         CarverAquiferResult {
             state,
@@ -172,7 +172,7 @@ impl<'a> CarverAquiferSampler<'a> {
             .get_or_insert_with(|| ChunkNoiseRouter::generate_aquifer(self.base_router));
         let (state, should_schedule_fluid_update) =
             self.aquifer
-                .apply_internal(router, pos, height_estimator, density);
+                .apply_internal::<true>(router, pos, height_estimator, density);
 
         CarverAquiferResult {
             state,
@@ -225,6 +225,56 @@ pub struct WorldAquiferSampler {
     surface_level_sample_max_x: i32,
     surface_level_sample_max_z: i32,
     skip_sampling_above_y: Option<i32>,
+    candidates: Candidates,
+}
+
+const CANDIDATE_LANES: usize = 16;
+
+#[derive(Default)]
+struct Candidates {
+    cell: Option<[i32; 3]>,
+    indices: [usize; 12],
+    xs: [i32; CANDIDATE_LANES],
+    ys: [i32; CANDIDATE_LANES],
+    zs: [i32; CANDIDATE_LANES],
+}
+
+struct NearestCandidates {
+    keys: [u32; CANDIDATE_LANES],
+}
+
+impl NearestCandidates {
+    fn next(&mut self) -> (usize, i32) {
+        let nearest = self.keys.iter().copied().fold(u32::MAX, u32::min);
+        for key in &mut self.keys {
+            *key = if *key == nearest { u32::MAX } else { *key };
+        }
+        ((nearest & 15) as usize, (nearest >> 4) as i32)
+    }
+}
+
+impl Candidates {
+    fn hold(&mut self, cell: [i32; 3], indices: [usize; 12], packed_positions: &[i64]) {
+        self.cell = Some(cell);
+        self.indices = indices;
+        for (lane, index) in indices.into_iter().enumerate() {
+            let packed = packed_positions[index];
+            self.xs[lane] = block_pos::unpack_x(packed);
+            self.ys[lane] = block_pos::unpack_y(packed);
+            self.zs[lane] = block_pos::unpack_z(packed);
+        }
+    }
+
+    fn by_distance(&self, pos: &Vector3<i32>) -> NearestCandidates {
+        let mut keys: [u32; CANDIDATE_LANES] = std::array::from_fn(|lane| {
+            let dx = self.xs[lane] - pos.x;
+            let dy = self.ys[lane] - pos.y;
+            let dz = self.zs[lane] - pos.z;
+            ((dx * dx + dy * dy + dz * dz) as u32) << 4 | lane as u32
+        });
+        keys[self.indices.len()..].fill(u32::MAX);
+        NearestCandidates { keys }
+    }
 }
 
 impl WorldAquiferSampler {
@@ -308,7 +358,23 @@ impl WorldAquiferSampler {
             surface_level_sample_max_x,
             surface_level_sample_max_z,
             skip_sampling_above_y: None,
+            candidates: Candidates::default(),
         }
+    }
+
+    pub fn open_sky_from(&mut self, height_estimator: &mut SurfaceHeightEstimateSampler) -> i32 {
+        (self.last_sampled_y(height_estimator) + 1).max(self.fluid_level_sampler.highest_fluid_y())
+    }
+
+    fn last_sampled_y(&mut self, height_estimator: &mut SurfaceHeightEstimateSampler) -> i32 {
+        Self::skip_sampling_above_y(
+            &mut self.skip_sampling_above_y,
+            self.surface_level_sample_min_x,
+            self.surface_level_sample_min_z,
+            self.surface_level_sample_max_x,
+            self.surface_level_sample_max_z,
+            height_estimator,
+        )
     }
 
     fn skip_sampling_above_y(
@@ -358,7 +424,7 @@ impl WorldAquiferSampler {
         (index < self.packed_positions.len()).then_some(index)
     }
 
-    fn random_positions_for_pos(&self, x: i32, y: i32, z: i32) -> Option<[i64; 12]> {
+    fn candidate_indices(&self, x: i32, y: i32, z: i32) -> Option<[usize; 12]> {
         let sy = self.size_y;
         let syz = self.size_y * self.size_z;
 
@@ -371,21 +437,19 @@ impl WorldAquiferSampler {
             return None;
         }
 
-        let p = &self.packed_positions;
-
         Some([
-            p[i11 + 2],
-            p[i10 + 2],
-            p[i01 + 2],
-            p[i00 + 2],
-            p[i11 + 1],
-            p[i10 + 1],
-            p[i01 + 1],
-            p[i00 + 1],
-            p[i11],
-            p[i10],
-            p[i01],
-            p[i00],
+            i11 + 2,
+            i10 + 2,
+            i01 + 2,
+            i00 + 2,
+            i11 + 1,
+            i10 + 1,
+            i01 + 1,
+            i00 + 1,
+            i11,
+            i10,
+            i01,
+            i00,
         ])
     }
 
@@ -437,39 +501,25 @@ impl WorldAquiferSampler {
         }
     }
 
-    fn get_water_level(
+    fn candidate_level(
         &mut self,
-        packed_pos: i64,
+        lane: usize,
         router: &mut ChunkNoiseRouter,
         height_estimator: &mut SurfaceHeightEstimateSampler,
     ) -> FluidLevel {
-        let x = block_pos::unpack_x(packed_pos);
-        let y = block_pos::unpack_y(packed_pos);
-        let z = block_pos::unpack_z(packed_pos);
-
-        let local_x = local_xz!(x);
-        let local_y = local_y!(y);
-        let local_z = local_xz!(z);
-
-        let Some(index) = self.checked_packed_position_index(local_x, local_y, local_z) else {
-            return Self::get_fluid_level(
-                &self.fluid_level_sampler,
-                x,
-                y,
-                z,
-                router,
-                height_estimator,
-            );
-        };
-
-        if let Some(ref level) = self.levels[index] {
-            return level.clone();
+        let index = self.candidates.indices[lane];
+        if let Some(level) = self.levels[index] {
+            return level;
         }
-
-        let sampled =
-            Self::get_fluid_level(&self.fluid_level_sampler, x, y, z, router, height_estimator);
-
-        self.levels[index] = Some(sampled.clone());
+        let sampled = Self::get_fluid_level(
+            &self.fluid_level_sampler,
+            self.candidates.xs[lane],
+            self.candidates.ys[lane],
+            self.candidates.zs[lane],
+            router,
+            height_estimator,
+        );
+        self.levels[index] = Some(sampled);
         sampled
     }
 
@@ -620,7 +670,7 @@ impl WorldAquiferSampler {
     }
 
     #[expect(clippy::too_many_lines)]
-    fn apply_internal(
+    fn apply_internal<const SCHEDULE: bool>(
         &mut self,
         router: &mut ChunkNoiseRouter,
         pos: &Vector3<i32>,
@@ -635,17 +685,10 @@ impl WorldAquiferSampler {
         let sample_y = pos.y;
         let sample_z = pos.z;
 
-        let fluid_level = self
+        let fluid_level = *self
             .fluid_level_sampler
             .get_fluid_level(sample_x, sample_y, sample_z);
-        let skip_sampling_above_y = Self::skip_sampling_above_y(
-            &mut self.skip_sampling_above_y,
-            self.surface_level_sample_min_x,
-            self.surface_level_sample_min_z,
-            self.surface_level_sample_max_x,
-            self.surface_level_sample_max_z,
-            height_estimator,
-        );
+        let skip_sampling_above_y = self.last_sampled_y(height_estimator);
 
         if sample_y > skip_sampling_above_y {
             return (Some(fluid_level.get_block(sample_y).default_state), false);
@@ -659,52 +702,26 @@ impl WorldAquiferSampler {
         let scaled_y = local_y!(sample_y + 1);
         let scaled_z = local_xz!(sample_z - 5);
 
-        let Some(random_positions) = self.random_positions_for_pos(scaled_x, scaled_y, scaled_z)
-        else {
-            return (Some(fluid_level.get_block(sample_y).default_state), false);
-        };
-
-        let mut nearest = [(0i64, i32::MAX); 4];
-
-        macro_rules! process {
-            ($packed:expr) => {{
-                let packed = $packed;
-                let dx = block_pos::unpack_x(packed) - sample_x;
-                let dy = block_pos::unpack_y(packed) - sample_y;
-                let dz = block_pos::unpack_z(packed) - sample_z;
-                let h = dx * dx + dy * dy + dz * dz;
-
-                if nearest[3].1 > h {
-                    nearest[3] = (packed, h);
-                    if nearest[2].1 > h {
-                        nearest[3] = nearest[2];
-                        nearest[2] = (packed, h);
-                    }
-                    if nearest[1].1 > h {
-                        nearest[2] = nearest[1];
-                        nearest[1] = (packed, h);
-                    }
-                    if nearest[0].1 > h {
-                        nearest[1] = nearest[0];
-                        nearest[0] = (packed, h);
-                    }
-                }
-            }};
+        let cell = [scaled_x, scaled_y, scaled_z];
+        if self.candidates.cell != Some(cell) {
+            let Some(indices) = self.candidate_indices(scaled_x, scaled_y, scaled_z) else {
+                return (Some(fluid_level.get_block(sample_y).default_state), false);
+            };
+            self.candidates.hold(cell, indices, &self.packed_positions);
         }
 
-        // Same insertion order as the original array literal; sort behaviour is preserved.
-        for packed in random_positions {
-            process!(packed);
-        }
+        let mut nearest = self.candidates.by_distance(pos);
+        let (lane1, distance1) = nearest.next();
+        let (lane2, distance2) = nearest.next();
 
-        let fluid_level2 = self.get_water_level(nearest[0].0, router, height_estimator);
+        let fluid_level2 = self.candidate_level(lane1, router, height_estimator);
         let block_state = fluid_level2.get_block(sample_y);
-        let sim12 = Self::max_distance(nearest[0].1, nearest[1].1);
+        let sim12 = Self::max_distance(distance1, distance2);
 
         if sim12 <= 0.0 {
-            let should_schedule = if sim12 >= -0.12 {
+            let should_schedule = if SCHEDULE && sim12 >= -0.12 {
                 // FLOWING_UPDATE_SIMILARITY
-                let fluid_level3 = self.get_water_level(nearest[1].0, router, height_estimator);
+                let fluid_level3 = self.candidate_level(lane2, router, height_estimator);
                 fluid_level2.block != fluid_level3.block || fluid_level2.max_y != fluid_level3.max_y
             } else {
                 false
@@ -723,7 +740,7 @@ impl WorldAquiferSampler {
         }
 
         let mut barrier_sample = None;
-        let fluid_level3 = self.get_water_level(nearest[1].0, router, height_estimator);
+        let fluid_level3 = self.candidate_level(lane2, router, height_estimator);
         let barrier12 = sim12
             * Self::calculate_density(
                 &mut barrier_sample,
@@ -737,8 +754,9 @@ impl WorldAquiferSampler {
             return (None, false);
         }
 
-        let fluid_level4 = self.get_water_level(nearest[2].0, router, height_estimator);
-        let sim13 = Self::max_distance(nearest[0].1, nearest[2].1);
+        let (lane3, distance3) = nearest.next();
+        let fluid_level4 = self.candidate_level(lane3, router, height_estimator);
+        let sim13 = Self::max_distance(distance1, distance3);
         if sim13 > 0.0 {
             let barrier13 = sim12
                 * sim13
@@ -754,7 +772,7 @@ impl WorldAquiferSampler {
             }
         }
 
-        let sim23 = Self::max_distance(nearest[1].1, nearest[2].1);
+        let sim23 = Self::max_distance(distance2, distance3);
         if sim23 > 0.0 {
             let barrier23 = sim12
                 * sim23
@@ -770,6 +788,10 @@ impl WorldAquiferSampler {
             }
         }
 
+        if !SCHEDULE {
+            return (Some(block_state.default_state), false);
+        }
+
         let may_flow12 =
             fluid_level2.block != fluid_level3.block || fluid_level2.max_y != fluid_level3.max_y;
         let may_flow23 = sim23 >= -0.12
@@ -782,9 +804,10 @@ impl WorldAquiferSampler {
         let should_schedule = if may_flow12 || may_flow23 || may_flow13 {
             true
         } else {
-            let fluid_level5 = self.get_water_level(nearest[3].0, router, height_estimator);
+            let (lane4, distance4) = nearest.next();
+            let fluid_level5 = self.candidate_level(lane4, router, height_estimator);
             sim13 >= -0.12
-                && Self::max_distance(nearest[0].1, nearest[3].1) >= -0.12
+                && Self::max_distance(distance1, distance4) >= -0.12
                 && (fluid_level2.block != fluid_level5.block
                     || fluid_level2.max_y != fluid_level5.max_y)
         };
@@ -801,8 +824,9 @@ impl AquiferSamplerImpl for WorldAquiferSampler {
         pos: &Vector3<i32>,
         density: f32,
         height_estimator: &mut SurfaceHeightEstimateSampler,
-    ) -> (Option<&'static BlockState>, bool) {
-        self.apply_internal(router, pos, height_estimator, density)
+    ) -> Option<&'static BlockState> {
+        self.apply_internal::<false>(router, pos, height_estimator, density)
+            .0
     }
 }
 
@@ -824,18 +848,15 @@ impl AquiferSamplerImpl for SeaLevelAquiferSampler {
         pos: &Vector3<i32>,
         density: f32,
         _height_estimator: &mut SurfaceHeightEstimateSampler,
-    ) -> (Option<&'static BlockState>, bool) {
+    ) -> Option<&'static BlockState> {
         if density > 0.0 {
-            (None, false)
+            None
         } else {
-            (
-                Some(
-                    self.level_sampler
-                        .get_fluid_level(pos.x, pos.y, pos.z)
-                        .get_block(pos.y)
-                        .default_state,
-                ),
-                false,
+            Some(
+                self.level_sampler
+                    .get_fluid_level(pos.x, pos.y, pos.z)
+                    .get_block(pos.y)
+                    .default_state,
             )
         }
     }
@@ -848,7 +869,16 @@ pub trait AquiferSamplerImpl {
         pos: &Vector3<i32>,
         density: f32,
         height_estimator: &mut SurfaceHeightEstimateSampler,
-    ) -> (Option<&'static BlockState>, bool);
+    ) -> Option<&'static BlockState>;
+}
+
+impl AquiferSampler {
+    pub fn open_sky_from(&mut self, height_estimator: &mut SurfaceHeightEstimateSampler) -> i32 {
+        match self {
+            Self::SeaLevel(sea_level) => sea_level.level_sampler.highest_fluid_y(),
+            Self::Aquifer(aquifer) => aquifer.open_sky_from(height_estimator),
+        }
+    }
 }
 
 impl AquiferSamplerImpl for AquiferSampler {
@@ -859,7 +889,7 @@ impl AquiferSamplerImpl for AquiferSampler {
         pos: &Vector3<i32>,
         density: f32,
         height_estimator: &mut SurfaceHeightEstimateSampler,
-    ) -> (Option<&'static BlockState>, bool) {
+    ) -> Option<&'static BlockState> {
         match self {
             Self::SeaLevel(s) => s.apply(router, pos, density, height_estimator),
             Self::Aquifer(a) => a.apply(router, pos, density, height_estimator),
@@ -2621,7 +2651,7 @@ mod random_positions_and_hypot {
             let pos = Vector3::new(x, y, z);
             assert_eq!(
                 aquifer
-                    .apply_internal(&mut router, &pos, &mut height_estimator, sample)
+                    .apply_internal::<true>(&mut router, &pos, &mut height_estimator, sample)
                     .0,
                 result.map(pumpkin_data::BlockStateId::to_state)
             );

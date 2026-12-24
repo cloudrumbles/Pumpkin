@@ -1,9 +1,13 @@
 use crate::generation::structure::placement::GlobalStructureCache;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock, Mutex},
+};
 
 use pumpkin_data::block_properties::is_air;
 use pumpkin_data::chunk::DoublePerlinNoiseParameters;
 use pumpkin_data::fluid::{Fluid, FluidState};
+use pumpkin_data::material_rule::MaterialRule;
 use pumpkin_data::structures::{
     Structure, StructureKeys, StructurePlacementType, StructureSet, WeightedEntry,
 };
@@ -31,7 +35,8 @@ use super::{
     positions::chunk_pos::{start_block_x, start_block_z},
     section_coords,
     surface::{
-        MaterialRuleContext, VeinContext, estimate_surface_height, terrain::SurfaceTerrainBuilder,
+        MaterialRuleContext, ThresholdNoises, VeinContext, estimate_surface_height,
+        terrain::SurfaceTerrainBuilder, underground::UndergroundRules,
     },
 };
 use crate::biome::BiomeSupplier;
@@ -121,6 +126,13 @@ impl StandardChunkFluidLevelSampler {
             bottom_y,
         }
     }
+
+    #[must_use]
+    pub fn highest_fluid_y(&self) -> i32 {
+        self.top_fluid
+            .max_y_exclusive()
+            .max(self.bottom_fluid.max_y_exclusive())
+    }
 }
 
 impl FluidLevelSamplerImpl for StandardChunkFluidLevelSampler {
@@ -168,11 +180,12 @@ pub struct TerrainCache {
     pub terrain_builder: SurfaceTerrainBuilder,
     pub surface_noise: DoublePerlinNoiseSampler,
     pub secondary_noise: DoublePerlinNoiseSampler,
+    pub threshold_noises: ThresholdNoises,
 }
 
 impl TerrainCache {
     #[must_use]
-    pub fn from_random(random_config: &GlobalRandomConfig) -> Self {
+    pub fn new(random_config: &GlobalRandomConfig, surface_rule: &MaterialRule) -> Self {
         let random = &random_config.base_random_deriver;
         let terrain_builder = SurfaceTerrainBuilder::new(random);
         let surface_noise = DoublePerlinNoiseBuilder::get_noise_sampler(
@@ -191,6 +204,7 @@ impl TerrainCache {
             terrain_builder,
             surface_noise,
             secondary_noise,
+            threshold_noises: ThresholdNoises::of_rule(surface_rule, random_config),
         }
     }
 }
@@ -1115,26 +1129,61 @@ impl ProtoChunk {
     ) {
         let volume = *noise_sampler.volume();
         let densities = noise_sampler.sample_density();
+        let has_veins = densities.has_veins();
+        let open_sky = noise_sampler.open_sky_from(surface_height_estimate_sampler);
 
         for z in 0..volume.size_z {
             let block_z = volume.block_z(z);
             for x in 0..volume.size_x {
                 let block_x = volume.block_x(x);
-                for y in (0..volume.size_y).rev() {
+                let start = volume.index_unchecked(x, 0, z);
+                let column = &densities.density[start..start + volume.size_y];
+                let is_plain = |density: f32| density > 0.0 && !has_veins;
+                let mut end = column
+                    .iter()
+                    .enumerate()
+                    .rposition(|(y, density)| *density > 0.0 || volume.block_y(y) < open_sky)
+                    .map_or(0, |highest| highest + 1);
+                while end > 0 {
+                    let y = end - 1;
                     let block_y = volume.block_y(y);
-                    let index = volume.index_unchecked(x, y, z);
+                    if is_plain(column[y]) {
+                        let solid = column[..end]
+                            .iter()
+                            .rev()
+                            .take_while(|density| is_plain(**density))
+                            .count();
+                        self.set_block_state(block_x, block_y, block_z, generator.default_block);
+                        end -= solid;
+                        self.bury_blocks(
+                            block_x,
+                            volume.block_y(end)..block_y,
+                            block_z,
+                            generator.default_block.id,
+                        );
+                        continue;
+                    }
                     let block_state = noise_sampler
                         .sample_block_state(
                             ore_random_deriver,
                             &Vector3::new(block_x, block_y, block_z),
-                            densities.density[index],
-                            densities.vein_sample(index).as_ref(),
+                            column[y],
+                            densities.vein_sample(start + y).as_ref(),
                             surface_height_estimate_sampler,
                         )
                         .unwrap_or(generator.default_block);
                     self.set_block_state(block_x, block_y, block_z, block_state);
+                    end = y;
                 }
             }
+        }
+    }
+
+    fn bury_blocks(&mut self, x: i32, ys: Range<i32>, z: i32, state: BlockStateId) {
+        let bottom_y = i32::from(self.bottom_y());
+        for y in ys {
+            let index = Self::local_pos_to_block_index(x & 15, y - bottom_y, z & 15);
+            self.flat_block_map[index] = state;
         }
     }
 
@@ -1239,6 +1288,7 @@ impl ProtoChunk {
             &terrain_cache.terrain_builder,
             &terrain_cache.surface_noise,
             &terrain_cache.secondary_noise,
+            &terrain_cache.threshold_noises,
             settings.sea_level,
         );
         context.surface_biomes = Some(surface_biomes);
@@ -1262,6 +1312,7 @@ impl ProtoChunk {
             }
         });
         context.vein_context = vein_context.as_mut();
+        let underground = UndergroundRules::compile(generator.surface_rule, &context);
         let has_eroded_badlands = surface_biomes.contains_biome(Biome::ERODED_BADLANDS.id);
         let has_frozen_ocean = surface_biomes.contains_biome(Biome::FROZEN_OCEAN.id)
             || surface_biomes.contains_biome(Biome::DEEP_FROZEN_OCEAN.id);
@@ -1304,7 +1355,14 @@ impl ProtoChunk {
                 let mut stone_depth_above = 0;
                 let mut min = i32::MAX;
                 let mut fluid_height = i32::MIN;
-                for y in (min_y as i32..=top_block).rev() {
+                let underground_top = underground.as_ref().map(|rules| {
+                    let surface_y =
+                        estimate_surface_height(&mut context, surface_height_estimate_sampler);
+                    (rules, (surface_y - 1).min(top_block))
+                });
+                let lowest_y = underground_top
+                    .map_or(i32::from(min_y), |(_, top)| (top + 1).max(min_y.into()));
+                for y in (lowest_y..=top_block).rev() {
                     let pos = Vector3::new(x, y, z);
                     let state_id = self.get_block_state(&pos);
                     if state_id == BlockStateId::AIR {
@@ -1361,6 +1419,20 @@ impl ProtoChunk {
 
                     if let Some(state) = new_state {
                         self.set_block_state(x, y, z, state);
+                    }
+                }
+                if let Some((rules, top)) = underground_top {
+                    for y in (i32::from(min_y)..=top.min(rules.highest_y())).rev() {
+                        let state_id = self.get_block_state(&Vector3::new(x, y, z));
+                        if state_id != generator.default_block.id {
+                            let state = state_id.to_state();
+                            if state.is_air() || state.is_liquid() {
+                                continue;
+                            }
+                        }
+                        if let Some(state) = rules.apply(&mut context, y) {
+                            self.set_block_state(x, y, z, state);
+                        }
                     }
                 }
                 if let Some(this_biome) = this_biome

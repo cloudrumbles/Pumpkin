@@ -45,6 +45,11 @@ pub struct ChunkDensities {
 
 impl ChunkDensities {
     #[must_use]
+    pub const fn has_veins(&self) -> bool {
+        self.veins.is_some()
+    }
+
+    #[must_use]
     pub fn vein_sample(&self, index: usize) -> Option<VeinSample> {
         self.veins.as_ref().map(|[toggle, ridged]| VeinSample {
             toggle: toggle[index],
@@ -69,7 +74,7 @@ impl BlockStateSampler {
         height_estimator: &mut SurfaceHeightEstimateSampler,
     ) -> Option<&'static BlockState> {
         match self {
-            Self::Aquifer(aquifer) => aquifer.apply(router, pos, density, height_estimator).0,
+            Self::Aquifer(aquifer) => aquifer.apply(router, pos, density, height_estimator),
             Self::Ore(ore) => {
                 veins.and_then(|veins| ore.sample(router, ore_random_deriver, pos, veins))
             }
@@ -201,6 +206,19 @@ impl<'a> ChunkNoiseGenerator<'a> {
             [toggle, ridged]
         });
         ChunkDensities { density, veins }
+    }
+
+    pub fn open_sky_from(&mut self, height_estimator: &mut SurfaceHeightEstimateSampler) -> i32 {
+        self.state_sampler
+            .samplers
+            .iter_mut()
+            .find_map(|sampler| match sampler {
+                BlockStateSampler::Aquifer(aquifer) => {
+                    Some(aquifer.open_sky_from(height_estimator))
+                }
+                BlockStateSampler::Ore(_) => None,
+            })
+            .unwrap_or(i32::MAX)
     }
 
     pub fn sample_block_state(

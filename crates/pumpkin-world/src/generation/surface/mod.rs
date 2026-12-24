@@ -1,7 +1,7 @@
 use pumpkin_data::{
     chunk::Biome,
     material_rule::{
-        AboveYMaterialCondition, MaterialCondition, NoiseThresholdMaterialCondition,
+        AboveYMaterialCondition, MaterialCondition, MaterialRule, NoiseThresholdMaterialCondition,
         NotMaterialCondition, StoneDepthMaterialCondition, VerticalGradientMaterialCondition,
         WaterMaterialCondition,
     },
@@ -19,6 +19,7 @@ use crate::{
 };
 
 use super::{
+    GlobalRandomConfig,
     noise::perlin::DoublePerlinNoiseSampler,
     noise::router::{
         chunk_noise_router::ChunkVeinRouter,
@@ -30,6 +31,7 @@ use super::{
 
 pub mod rule;
 pub mod terrain;
+pub mod underground;
 
 pub struct MaterialRuleContext<'a> {
     pub min_y: i8,
@@ -59,16 +61,75 @@ pub struct MaterialRuleContext<'a> {
     pub terrain_builder: &'a SurfaceTerrainBuilder,
     pub sea_level: i32,
     steep_material_condition: Option<bool>,
-    /// Noise samplers built by [`test_noise_threshold`], keyed by noise parameter id.
-    ///
-    /// For generated constants, `DoublePerlinNoiseParameters::id` uniquely identifies
-    /// the complete parameter set; generated surface rules only reference those constants.
-    ///
-    /// Building one is expensive and only depends on `random_deriver`, so they are
-    /// reused for the lifetime of the context. Surface rules reference very few
-    /// distinct noises, so a linear scan beats hashing here.
-    noise_threshold_samplers: Vec<(usize, DoublePerlinNoiseSampler)>,
+    threshold_noises: &'a ThresholdNoises,
+    threshold_values: Vec<Option<(i64, f64)>>,
     pub vein_context: Option<&'a mut VeinContext<'a>>,
+}
+
+pub struct ThresholdNoises {
+    samplers: Vec<(usize, DoublePerlinNoiseSampler)>,
+}
+
+impl ThresholdNoises {
+    #[must_use]
+    pub fn of_rule(rule: &MaterialRule, random_config: &GlobalRandomConfig) -> Self {
+        let mut noises = Self {
+            samplers: Vec::new(),
+        };
+        noises.add_rule(rule, random_config);
+        noises
+    }
+
+    fn add_rule(&mut self, rule: &MaterialRule, random_config: &GlobalRandomConfig) {
+        match rule {
+            MaterialRule::Sequence(sequence) => {
+                for rule in sequence.sequence {
+                    self.add_rule(rule, random_config);
+                }
+            }
+            MaterialRule::Condition(condition) => {
+                self.add_condition(&condition.if_true, random_config);
+                self.add_rule(condition.then_run, random_config);
+            }
+            MaterialRule::Block(_) | MaterialRule::Badlands(_) | MaterialRule::OreVein(_) => {}
+        }
+    }
+
+    fn add_condition(&mut self, condition: &MaterialCondition, random_config: &GlobalRandomConfig) {
+        match condition {
+            MaterialCondition::Not(not) => self.add_condition(not.invert, random_config),
+            MaterialCondition::NoiseThreshold(threshold)
+                if !self
+                    .samplers
+                    .iter()
+                    .any(|(id, _)| *id == threshold.noise.id) =>
+            {
+                let sampler = DoublePerlinNoiseBuilder::get_noise_sampler(
+                    &random_config.base_random_deriver,
+                    random_config.legacy_random_source,
+                    random_config.seed,
+                    &threshold.noise,
+                );
+                self.samplers.push((threshold.noise.id, sampler));
+            }
+            _ => {}
+        }
+    }
+
+    #[expect(
+        clippy::panic,
+        reason = "the noises are collected from the rule that is being applied"
+    )]
+    fn index_of(&self, condition: &NoiseThresholdMaterialCondition) -> usize {
+        let Some(index) = self
+            .samplers
+            .iter()
+            .position(|(id, _)| *id == condition.noise.id)
+        else {
+            panic!("surface rule samples a noise that was never collected");
+        };
+        index
+    }
 }
 
 pub struct VeinContext<'a> {
@@ -85,6 +146,9 @@ impl VeinContext<'_> {
             return -1.0;
         };
         let toggle = self.vein_toggle[index];
+        if (if is_iron { -toggle } else { toggle }) < 0.4 {
+            return -1.0;
+        }
         let input = if is_iron {
             if !(-60..-8).contains(&y) {
                 return -1.0;
@@ -140,6 +204,7 @@ impl<'a> MaterialRuleContext<'a> {
         terrain_builder: &'a SurfaceTerrainBuilder,
         surface_noise: &'a DoublePerlinNoiseSampler,
         secondary_noise: &'a DoublePerlinNoiseSampler,
+        threshold_noises: &'a ThresholdNoises,
         sea_level: i32,
     ) -> Self {
         const HORIZONTAL_POS: i64 = -i64::MAX; // Vanilla
@@ -170,7 +235,8 @@ impl<'a> MaterialRuleContext<'a> {
             stone_depth_above: 0,
             sea_level,
             steep_material_condition: None,
-            noise_threshold_samplers: Vec::new(),
+            threshold_noises,
+            threshold_values: Vec::new(),
             vein_context: None,
         }
     }
@@ -477,27 +543,23 @@ pub fn test_noise_threshold(
     condition: &NoiseThresholdMaterialCondition,
     context: &mut MaterialRuleContext,
 ) -> bool {
-    let cached = context
-        .noise_threshold_samplers
-        .iter()
-        .position(|(id, _)| *id == condition.noise.id);
-    let index = cached.unwrap_or_else(|| {
-        let sampler = DoublePerlinNoiseBuilder::get_noise_sampler(
-            context.random_deriver,
-            context.legacy_random_source,
-            context.world_seed,
-            &condition.noise,
-        );
-        context
-            .noise_threshold_samplers
-            .push((condition.noise.id, sampler));
-        context.noise_threshold_samplers.len() - 1
-    });
-    let value = f64::from(context.noise_threshold_samplers[index].1.sample(
-        context.block_pos_x as f64,
-        0.0,
-        context.block_pos_z as f64,
-    ));
+    let index = context.threshold_noises.index_of(condition);
+    if context.threshold_values.len() <= index {
+        context.threshold_values.resize(index + 1, None);
+    }
+    let column = context.unique_horizontal_pos_value;
+    let value = match context.threshold_values[index] {
+        Some((sampled, value)) if sampled == column => value,
+        _ => {
+            let value = f64::from(context.threshold_noises.samplers[index].1.sample(
+                context.block_pos_x as f64,
+                0.0,
+                context.block_pos_z as f64,
+            ));
+            context.threshold_values[index] = Some((column, value));
+            value
+        }
+    };
     value >= condition.min_threshold && value <= condition.max_threshold
 }
 
@@ -541,6 +603,10 @@ pub const fn test_water_material(
 
 // random_deriver: ThreadLocal<RefCell<LruCache<usize, RandomDeriver>>>,
 
+fn gradient_chance(block_y: i32, true_at: i32, false_at: i32) -> f32 {
+    pumpkin_util::math::map(block_y as f32, true_at as f32, false_at as f32, 1.0, 0.0)
+}
+
 pub fn test_vertical_gradient(
     condition: &VerticalGradientMaterialCondition,
     context: &MaterialRuleContext,
@@ -559,7 +625,7 @@ pub fn test_vertical_gradient(
     if block_y >= false_at {
         return false;
     }
-    let mapped = pumpkin_util::math::map(block_y as f32, true_at as f32, false_at as f32, 1.0, 0.0);
+    let mapped = gradient_chance(block_y, true_at, false_at);
     if context.legacy_random_source {
         use pumpkin_util::random::{RandomImpl, hash_block_pos, legacy_rand::LegacyRand};
         let name_hash = match condition.random_lo {
