@@ -8,7 +8,7 @@ use pumpkin_util::HeightMap;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::world_seed::Seed;
 use pumpkin_world::chunk_system::{Chunk, StagedChunkEnum, generate_single_chunk};
-use pumpkin_world::generation::get_world_gen;
+use pumpkin_world::generation::get_world_gen_with_settings;
 use pumpkin_world::world::{BlockAccessor, WorldPortalExt};
 use xxhash_rust::xxh64::Xxh64;
 
@@ -54,12 +54,14 @@ fn main() {
     assert!((1..=32).contains(&side));
     let seed = 3_676_290_170_339_937_829u64;
     let registry = Registry;
-    let generator = get_world_gen(
+    let settings = std::env::args().nth(2);
+    let generator = get_world_gen_with_settings(
         Seed(seed),
         Dimension::OVERWORLD,
         false,
         Vec::new(),
         String::new(),
+        settings.as_deref(),
     );
     println!("stage,x,z,blocks,biomes,surface,ocean_floor");
     for stage in [StagedChunkEnum::Noise, StagedChunkEnum::Surface] {

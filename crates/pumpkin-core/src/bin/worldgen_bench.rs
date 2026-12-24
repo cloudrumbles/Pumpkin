@@ -31,9 +31,10 @@ use pumpkin_util::math::vector2::Vector2;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk::format::LightContainer;
 use pumpkin_util::world_seed::Seed;
+use pumpkin_world::generation::generator::VanillaGenerator;
 use pumpkin_world::level::Level;
 use pumpkin_world::world::WorldPortalExt;
-use pumpkin_world::world_info::LevelData;
+use pumpkin_world::world_info::{LevelData, WorldInfoWriter, anvil::AnvilLevelInfo};
 
 /// The seed of shah's `New World`.
 const SEED: i64 = 3_676_290_170_339_937_829;
@@ -122,8 +123,22 @@ fn golden_path() -> PathBuf {
 #[tokio::main]
 async fn main() {
     let bless = std::env::args().any(|arg| arg == "--bless");
+    let settings = std::env::args()
+        .skip_while(|arg| arg != "--settings")
+        .nth(1);
     let root = std::env::temp_dir().join(format!("worldgen-bench-{}", std::process::id()));
     std::fs::create_dir_all(&root).expect("create the scratch world");
+    if settings.is_some() {
+        let generator = VanillaGenerator::new_with_settings(
+            Seed(SEED as u64),
+            Dimension::OVERWORLD,
+            settings.as_deref(),
+        );
+        let info = LevelData::from_world_generator(Seed(SEED as u64), &generator);
+        AnvilLevelInfo
+            .write_world_info(&info, &root)
+            .expect("write the scratch world's settings");
+    }
 
     let level = Level::from_root_folder(
         &LevelConfig::default(),
