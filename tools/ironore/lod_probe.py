@@ -166,7 +166,7 @@ def custom_payload_ids() -> tuple[int, int]:
     )
 
 
-def write_config(run_dir: Path, port: int, view_distance: int) -> None:
+def write_config(run_dir: Path, port: int, view_distance: int, generator: str) -> None:
     config = f"""seed = "ironore-lod-probe"
 default_difficulty = "Peaceful"
 default_gamemode = "Creative"
@@ -175,6 +175,9 @@ allow_nether = false
 allow_end = false
 white_list = false
 online_mode = false
+
+[terrain]
+generator = "{generator}"
 
 [networking.java]
 enabled = true
@@ -250,7 +253,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     else:
         run_dir.mkdir(parents=True, exist_ok=False)
     port = free_loopback_port()
-    write_config(run_dir, port, args.view_distance)
+    write_config(run_dir, port, args.view_distance, args.generator)
     deadline = Deadline(args.timeout)
     log_path = run_dir / "probe-server.log"
     server = ServerProcess((str(args.executable),), run_dir, log_path, deadline)
@@ -326,6 +329,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         cpu = end_sample.cpu_seconds - start_sample.cpu_seconds
         chunks = len(received.order)
         return {
+            "generator": args.generator,
             "radius": args.radius,
             "known": args.known,
             "spawn": [teleport.x, teleport.y, teleport.z],
@@ -355,6 +359,9 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--executable", type=Path, required=True)
     result.add_argument("--run-dir", type=Path, required=True)
+    result.add_argument(
+        "--generator", choices=("vanilla", "tectonic"), default="vanilla"
+    )
     result.add_argument("--radius", type=int, default=36)
     result.add_argument("--known", type=int, default=-1)
     result.add_argument("--known-x", type=int, default=0)
