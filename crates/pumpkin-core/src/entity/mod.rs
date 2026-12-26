@@ -4044,14 +4044,18 @@ impl Entity {
         }
     }
 
-    pub fn get_rotation_16(&self) -> u8 {
-        let adjusted_yaw = self.yaw.load().rem_euclid(360.0);
+    fn rotation_segment(yaw: f32) -> u8 {
+        let segments = yaw * (16.0 / 360.0);
+        let rounded = (f64::from(segments) + 0.5).floor() as i32;
+        (rounded & 15) as u8
+    }
 
-        ((adjusted_yaw / 22.5).round() as u8) % 16
+    pub fn get_rotation_16(&self) -> u8 {
+        Self::rotation_segment(self.yaw.load())
     }
 
     pub fn get_flipped_rotation_16(&self) -> u8 {
-        (self.get_rotation_16() + 8) % 16
+        Self::rotation_segment(self.yaw.load() + 180.0)
     }
 
     pub fn get_facing(&self) -> Facing {
@@ -6264,6 +6268,30 @@ mod tests {
     use crate::world::tests::TestWorld;
 
     use super::*;
+
+    #[tokio::test]
+    async fn placement_rotations_round_the_signed_yaw_before_wrapping() {
+        let fixture = TestWorld::new();
+        let entity = Entity::new(
+            fixture.world.clone(),
+            Vector3::new(1.0, 64.0, 1.0),
+            &EntityType::ARMOR_STAND,
+        );
+        for (boundary, expected) in [
+            (-101.25_f32, [(11, 3), (12, 4), (12, 4)]),
+            (-11.25, [(15, 8), (0, 8), (0, 8)]),
+            (11.25, [(0, 9), (1, 9), (1, 9)]),
+            (56.25, [(3, 11), (3, 11), (3, 11)]),
+            (168.75, [(7, 0), (8, 0), (8, 0)]),
+        ] {
+            let actual = [boundary.next_down(), boundary, boundary.next_up()].map(|yaw| {
+                entity.set_rotation(yaw, 0.0);
+                (entity.get_rotation_16(), entity.get_flipped_rotation_16())
+            });
+            assert_eq!(actual, expected, "yaw around {boundary}");
+        }
+        fixture.shutdown().await;
+    }
 
     #[tokio::test]
     async fn no_gravity_round_trips_through_base_entity_nbt() {
