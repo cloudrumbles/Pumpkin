@@ -1336,8 +1336,6 @@ fn deserialize_item_stack_template(
         let id = DataComponent::try_from_id(id_val as u8)
             .ok_or_else(|| ReadingError::Message(format!("Unknown component ID: {id_val}")))?;
 
-        let _byte_len = seq.get_var_int()?;
-
         let component_impl = deserialize(id, seq)?;
         patch.push((id, Some(component_impl)));
     }
@@ -2979,22 +2977,20 @@ impl DataComponentCodec<Self> for PotDecorationsImpl {
 
 impl DataComponentCodec<Self> for ContainerImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_var_int(&VarInt::from(self.items.len() as i32))?;
-        for (_slot, stack) in &self.items {
-            seq.write_bool(true)?;
-            serialize_item_stack_template(stack, seq)?;
-        }
-        Ok(())
+        seq.write_list(&self.slots(), |seq, slot| {
+            seq.write_option(slot, |seq, stack| serialize_item_stack_template(stack, seq))
+        })
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        const MAX_SIZE: usize = 256;
-        let len = read_count(seq, MAX_SIZE)?;
-        let mut items = Vec::with_capacity(len);
-        for slot in 0..len {
+        let len = read_count(seq, 256)?;
+        let mut items = Vec::new();
+        for slot in (0..=u8::MAX).take(len) {
             if seq.get_bool()? {
-                let stack = deserialize_item_stack_template(seq)?;
-                items.push((slot as u8, stack));
+                items.push((slot, deserialize_item_stack_template(seq)?));
+            } else if usize::from(slot) + 1 == len {
+                // The optional list's length includes trailing empty slots.
+                items.push((slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone()));
             }
         }
         Ok(Self { items })
@@ -3468,6 +3464,111 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_slots_read_only_the_effective_nbt_assignments() {
+        use pumpkin_data::item::Item;
+        use pumpkin_data::item_stack::ItemStack;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let entry = |slot, item| {
+            let mut stack = NbtCompound::new();
+            ItemStack::new(1, item).write_item_stack(&mut stack);
+            let mut tagged = NbtCompound::new();
+            tagged.put_int("slot", slot);
+            tagged.put_compound("item", stack);
+            NbtTag::Compound(tagged)
+        };
+        let input = NbtTag::List(vec![
+            entry(5, &Item::EMERALD),
+            entry(1, &Item::DIAMOND),
+            entry(5, &Item::LAPIS_LAZULI),
+        ]);
+        let contents = ContainerImpl::read_data(&input).unwrap();
+        assert_eq!(contents.items.len(), 2);
+        assert_eq!(contents.items[0].0, 1);
+        assert_eq!(contents.items[1].0, 5);
+        assert_eq!(contents.items[1].1.item.id, Item::LAPIS_LAZULI.id);
+        for slot in [-1, 256] {
+            assert!(
+                ContainerImpl::read_data(&NbtTag::List(vec![entry(slot, &Item::DIAMOND)]))
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn container_slots_preserve_holes_and_last_assignment_in_wire_and_nbt() {
+        use pumpkin_data::item::Item;
+        use pumpkin_data::item_stack::ItemStack;
+
+        let contents = ContainerImpl {
+            items: vec![
+                (5, ItemStack::new(1, &Item::EMERALD)),
+                (1, ItemStack::new(2, &Item::DIAMOND)),
+                (5, ItemStack::new(3, &Item::LAPIS_LAZULI)),
+            ],
+        };
+        let mut expected = vec![6, 0, 1];
+        expected
+            .write_var_int(&VarInt::from(Item::DIAMOND.id))
+            .unwrap();
+        expected.extend_from_slice(&[2, 0, 0, 0, 0, 0, 1]);
+        expected
+            .write_var_int(&VarInt::from(Item::LAPIS_LAZULI.id))
+            .unwrap();
+        expected.extend_from_slice(&[3, 0, 0]);
+        let mut encoded = Vec::new();
+        contents.serialize(&mut encoded).unwrap();
+        assert_eq!(encoded, expected);
+        let decoded = ContainerImpl::deserialize(&mut expected.as_slice()).unwrap();
+        assert_eq!(decoded, contents);
+        assert_eq!(contents.write_data(), decoded.write_data());
+        let from_nbt = ContainerImpl::read_data(&contents.write_data()).unwrap();
+        assert_eq!(from_nbt, contents);
+    }
+
+    #[test]
+    fn container_slots_preserve_trailing_absences_only_on_the_wire() {
+        let empty = ContainerImpl { items: vec![] };
+        for wire in [vec![1, 0], vec![3, 0, 0, 0]] {
+            let decoded = ContainerImpl::deserialize(&mut wire.as_slice()).unwrap();
+            let mut encoded = Vec::new();
+            decoded.serialize(&mut encoded).unwrap();
+            assert_eq!(encoded, wire);
+            assert_ne!(decoded, empty);
+            assert_eq!(decoded.write_data(), empty.write_data());
+        }
+        let mut encoded = Vec::new();
+        empty.serialize(&mut encoded).unwrap();
+        assert_eq!(encoded, [0]);
+    }
+
+    #[test]
+    fn container_slots_bound_the_optional_list_and_keep_the_last_slot() {
+        use pumpkin_data::item::Item;
+        use pumpkin_data::item_stack::ItemStack;
+
+        let mut diamond = ItemStack::new(2, &Item::DIAMOND);
+        diamond.set_data_component(UnbreakableImpl);
+        let contents = ContainerImpl {
+            items: vec![(255, diamond)],
+        };
+        let mut encoded = Vec::new();
+        contents.serialize(&mut encoded).unwrap();
+        let mut expected = vec![0x80, 0x02];
+        expected.extend([0; 255]);
+        expected.push(1);
+        expected
+            .write_var_int(&VarInt::from(Item::DIAMOND.id))
+            .unwrap();
+        expected.extend_from_slice(&[2, 1, 0, DataComponent::Unbreakable.to_id()]);
+        assert_eq!(encoded, expected);
+        let mut bytes = encoded.as_slice();
+        assert_eq!(ContainerImpl::deserialize(&mut bytes).unwrap(), contents);
+        assert!(bytes.is_empty());
+        assert!(ContainerImpl::deserialize(&mut [0x81, 0x02].as_slice()).is_err());
+    }
 
     fn textured_profile() -> ProfileImpl {
         ProfileImpl {

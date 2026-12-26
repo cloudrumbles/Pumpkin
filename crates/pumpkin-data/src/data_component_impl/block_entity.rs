@@ -107,7 +107,9 @@ impl ContainerImpl {
             && self.items.iter().all(|(_, stack)| !stack.is_empty())
     }
 
-    fn slots(&self) -> Vec<Option<&crate::item_stack::ItemStack>> {
+    /// Expands sparse assignments into the optional slot list used on the wire.
+    #[must_use]
+    pub fn slots(&self) -> Vec<Option<&crate::item_stack::ItemStack>> {
         let len = self
             .items
             .iter()
@@ -122,28 +124,29 @@ impl ContainerImpl {
     }
 
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        let mut items = Vec::new();
-        if let NbtTag::List(l) = tag {
-            for item_tag in l {
-                if let NbtTag::Compound(c) = item_tag
-                    && let Some(slot) = c.get_int("slot")
-                    && let Some(item_compound) = c.get_compound("item")
-                    && let Some(stack) =
-                        crate::item_stack::ItemStack::read_item_stack(item_compound)
-                {
-                    items.push((slot as u8, stack));
-                }
-            }
+        let entries = tag.extract_list()?;
+        if entries.len() > 256 {
+            return None;
         }
-        Some(Self { items })
+        let mut items = std::collections::BTreeMap::new();
+        for entry in entries {
+            let entry = entry.extract_compound()?;
+            let slot = u8::try_from(entry.get_int("slot")?).ok()?;
+            let stack = crate::item_stack::ItemStack::read_item_stack(entry.get_compound("item")?)?;
+            items.insert(slot, stack);
+        }
+        Some(Self {
+            items: items.into_iter().collect(),
+        })
     }
 }
 impl DataComponentImpl for ContainerImpl {
     fn write_data(&self) -> NbtTag {
         let mut list = Vec::new();
-        for (slot, stack) in &self.items {
+        for (slot, stack) in (0..).zip(self.slots()) {
+            let Some(stack) = stack else { continue };
             let mut entry = NbtCompound::new();
-            entry.put_int("slot", *slot as i32);
+            entry.put_int("slot", slot);
             let mut item_compound = NbtCompound::new();
             stack.write_item_stack(&mut item_compound);
             entry.put_compound("item", item_compound);
