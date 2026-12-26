@@ -4193,7 +4193,10 @@ impl EntityBase for LivingEntity {
         if self.item_use_time.load(Ordering::Relaxed) > 0
             && self.item_use_time.fetch_sub(1, Ordering::Relaxed) <= 1
         {
-            if let Some((hand, ref item)) = self.current_use_item(caller) {
+            let completed = self.current_use_item(caller);
+            if let Some((hand, ref item)) = completed
+                && item.get_data_component::<ConsumableImpl>().is_some()
+            {
                 // Consume item
                 if let Some(food) = item.get_data_component::<FoodImpl>()
                     && let Some(player) = caller.get_player()
@@ -4208,9 +4211,7 @@ impl EntityBase for LivingEntity {
                     );
                 }
 
-                if caller.get_player().is_none()
-                    && item.get_data_component::<ConsumableImpl>().is_some()
-                {
+                if caller.get_player().is_none() {
                     self.play_consume_sound(caller, item);
                 }
                 self.apply_consumable_effects(caller, item);
@@ -4296,15 +4297,17 @@ impl EntityBase for LivingEntity {
                     if held.are_items_and_components_equal(item) {
                         player.inventory.set_stack_in_hand(hand, finish_using(held));
                     }
-
-                    if let Some(cooldown) = item.get_use_cooldown() {
-                        let group = cooldown
-                            .cooldown_group
-                            .clone()
-                            .unwrap_or_else(|| item.item.registry_key.to_string());
-                        player.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
-                    }
                 }
+            }
+            if let Some((_, item)) = completed
+                && let Some(player) = caller.get_player()
+                && let Some(cooldown) = item.get_use_cooldown()
+            {
+                let group = cooldown
+                    .cooldown_group
+                    .clone()
+                    .unwrap_or_else(|| item.item.registry_key.to_string());
+                player.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
             }
             self.clear_active_hand();
         }
