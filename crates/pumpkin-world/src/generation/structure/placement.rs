@@ -40,7 +40,7 @@ pub enum StrongholdLayout<'a> {
 /// mathematical layout in `O(1)` time instead of triggering cascading chunk loads.
 pub struct GlobalStructureCache {
     /// A cached list of mathematically predicted (`chunk_x`, `chunk_z`) coordinates.
-    /// Set even when the search panics, so waiting readers wake up and fail.
+    /// Set even on panic or retirement, so waiting readers wake up and fail.
     stronghold_chunks: Arc<OnceLock<StrongholdChunks>>,
     /// The ring search that fills `stronghold_chunks`, started once by
     /// [`Self::ensure_strongholds_generated`]; readers then wait for it.
@@ -98,13 +98,19 @@ impl GlobalStructureCache {
         placement: &'static ConcentricRingsStructurePlacement,
         multi_noise: &Arc<ProtoMultiNoiseRouter>,
     ) -> Self {
-        Self {
-            stronghold_job: Some(StrongholdJob {
-                seed,
-                placement,
-                multi_noise: multi_noise.clone(),
-            }),
-            ..Self::new()
+        let mut cache = Self::new();
+        cache.stronghold_job = Some(StrongholdJob {
+            seed,
+            placement,
+            multi_noise: multi_noise.clone(),
+        });
+        cache
+    }
+
+    /// Stop pending work and release waiters. A completed layout stays immutable.
+    pub(crate) fn retire_strongholds(&self) {
+        if self.stronghold_job.is_some() {
+            let _ = self.stronghold_chunks.set(None);
         }
     }
 
@@ -113,6 +119,9 @@ impl GlobalStructureCache {
         let Some(job) = &self.stronghold_job else {
             return;
         };
+        if self.stronghold_chunks.get().is_some() {
+            return;
+        }
         self.stronghold_job_started.call_once(|| {
             let (seed, placement) = (job.seed, job.placement);
             let target = self.stronghold_chunks.clone();
@@ -120,36 +129,37 @@ impl GlobalStructureCache {
             let spawned = std::thread::Builder::new()
                 .name("Stronghold-Rings".to_string())
                 .spawn(move || {
-                    let compute = || Self::calculate_strongholds(seed, placement, &router);
+                    if target.get().is_some() {
+                        return;
+                    }
+                    let compute = |parallel| {
+                        Self::search_pending(seed, placement, &router, &target, parallel)
+                    };
                     // Global Rayon workers may block on this result, so the search must never
                     // run on that pool: use a private pool, or this thread alone if none can be built.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         rayon::ThreadPoolBuilder::new()
                             .thread_name(|i| format!("Stronghold-Rings-{i}"))
                             .build()
-                            .map_or_else(
-                                |_| {
-                                    Self::calculate_strongholds_sequential(seed, placement, &router)
-                                },
-                                |pool| pool.install(compute),
-                            )
+                            .map_or_else(|_| compute(false), |pool| pool.install(|| compute(true)))
                     }));
                     if result.is_err() {
                         tracing::error!("Stronghold ring calculation panicked");
                     }
-                    let _ = target.set(result.ok());
+                    let _ = target.set(result.unwrap_or_default());
                 });
             if let Err(err) = spawned {
                 tracing::warn!("Failed to spawn stronghold ring thread, computing inline: {err}");
                 // Sequential: the caller may be a pool worker that would otherwise steal a job
                 // re-entering this `call_once`.
-                let _ = self
-                    .stronghold_chunks
-                    .set(Some(Self::calculate_strongholds_sequential(
-                        seed,
-                        placement,
-                        &job.multi_noise,
-                    )));
+                let result = Self::search_pending(
+                    seed,
+                    placement,
+                    &job.multi_noise,
+                    &self.stronghold_chunks,
+                    false,
+                );
+                let _ = self.stronghold_chunks.set(result);
             }
         });
     }
@@ -157,7 +167,7 @@ impl GlobalStructureCache {
     /// Returns the stronghold ring positions, waiting for the background job if one is running.
     ///
     /// # Panics
-    /// If the ring search panicked: no stronghold layout exists to generate against.
+    /// If the ring search panicked or was retired: no stronghold layout exists to generate against.
     pub fn get_stronghold_chunks(&self) -> &[(i32, i32)] {
         if self.stronghold_job.is_some() {
             self.ensure_strongholds_generated();
@@ -230,7 +240,31 @@ impl GlobalStructureCache {
             .collect()
     }
 
-    /// Same as [`Self::calculate_strongholds`], but on the calling thread only.
+    /// A detached job only owns the result cell and router. Check the cell
+    /// between rings so retirement leaves at most one search per worker in flight.
+    fn search_pending(
+        seed: i64,
+        placement: &ConcentricRingsStructurePlacement,
+        multi_noise: &ProtoMultiNoiseRouter,
+        target: &OnceLock<StrongholdChunks>,
+        parallel: bool,
+    ) -> StrongholdChunks {
+        let (tasks, preferred_biomes) = Self::ring_tasks(seed, placement);
+        let search = |task| {
+            target
+                .get()
+                .is_none()
+                .then(|| Self::search_ring(task, multi_noise, preferred_biomes))
+        };
+        if parallel {
+            tasks.into_par_iter().panic_fuse().map(search).collect()
+        } else {
+            tasks.into_iter().map(search).collect()
+        }
+    }
+
+    /// Independent sequential reference for the background job.
+    #[cfg(test)]
     fn calculate_strongholds_sequential(
         seed: i64,
         placement: &ConcentricRingsStructurePlacement,
@@ -537,6 +571,12 @@ impl GlobalStructureCache {
     }
 }
 
+impl Drop for GlobalStructureCache {
+    fn drop(&mut self) {
+        self.retire_strongholds();
+    }
+}
+
 impl Default for GlobalStructureCache {
     fn default() -> Self {
         Self::new()
@@ -711,6 +751,62 @@ mod tests {
         is_start_chunk, should_generate_structure,
     };
 
+    fn small_ring_cache() -> GlobalStructureCache {
+        static RINGS: pumpkin_data::structures::ConcentricRingsStructurePlacement =
+            pumpkin_data::structures::ConcentricRingsStructurePlacement {
+                distance: 32,
+                spread: 3,
+                count: 3,
+                preferred_biomes: "#minecraft:stronghold_biased_to",
+            };
+        let config = crate::GlobalRandomConfig::new(7, false);
+        let base = pumpkin_data::noise_router::BaseNoiseRouters::from_dimension(
+            &pumpkin_data::dimension::Dimension::OVERWORLD,
+        );
+        let router =
+            crate::generation::noise::router::proto_noise_router::ProtoNoiseRouters::generate(
+                base, &config,
+            );
+        GlobalStructureCache::with_background_strongholds(7, &RINGS, &router.multi_noise)
+    }
+
+    #[test]
+    fn dropping_last_cache_retires_pending_stronghold_result() {
+        let cache = std::sync::Arc::new(small_ring_cache());
+        // A detached worker retains this result cell, never the generator.
+        let result = cache.stronghold_chunks.clone();
+        let job = cache.stronghold_job.as_ref().unwrap();
+        let (seed, placement, router) = (job.seed, job.placement, job.multi_noise.clone());
+        let retained = cache.clone();
+        drop(cache);
+        assert!(result.get().is_none());
+        drop(retained);
+        assert!(matches!(result.get(), Some(None)));
+        // An already dispatched worker must also skip the biome searches.
+        for parallel in [false, true] {
+            assert!(
+                GlobalStructureCache::search_pending(seed, placement, &router, &result, parallel)
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn live_stronghold_prewarm_preserves_ring_positions_and_order() {
+        let cache = small_ring_cache();
+        let job = cache.stronghold_job.as_ref().unwrap();
+        cache.ensure_strongholds_generated();
+        let expected = GlobalStructureCache::calculate_strongholds_sequential(
+            job.seed,
+            job.placement,
+            &job.multi_noise,
+        );
+        assert_eq!(cache.get_stronghold_chunks(), expected.as_slice());
+        let result = cache.stronghold_chunks.clone();
+        drop(cache);
+        assert_eq!(result.get().unwrap().as_ref(), Some(&expected));
+    }
+
     #[tokio::test]
     async fn bare_level_does_not_prewarm_a_replaceable_generator() {
         let root = tempfile::TempDir::new().unwrap();
@@ -726,6 +822,25 @@ mod tests {
         level.shutdown().await;
         assert!(cache.stronghold_job.is_some());
         assert!(!started, "only the final playable generator should prewarm");
+    }
+
+    #[tokio::test]
+    async fn shutdown_retires_stronghold_lookup_with_generator_still_held() {
+        let root = tempfile::TempDir::new().unwrap();
+        let level = crate::level::Level::from_root_folder(
+            &pumpkin_config::world::LevelConfig::default(),
+            root.path().to_owned(),
+            0,
+            pumpkin_data::dimension::Dimension::OVERWORLD,
+        );
+        let generator = level.world_gen();
+        let cache = generator.global_structure_cache().unwrap();
+        level.shutdown().await;
+        assert!(matches!(
+            cache.try_get_stronghold_chunks(),
+            super::StrongholdLayout::Failed
+        ));
+        assert!(!cache.stronghold_job_started.is_completed());
     }
 
     #[test]

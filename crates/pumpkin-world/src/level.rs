@@ -396,6 +396,11 @@ impl Level {
         let world_id = self.level_folder.root_folder.display();
         info!("Saving level ({})...", world_id);
         self.cancel_token.cancel();
+        // Level references can outlive shutdown. Stop this level's built-in
+        // generator now, without joining a worker on the server thread.
+        if let WorldGenerator::Noise(generator) = self.world_gen().as_ref() {
+            generator.global_structure_cache.retire_strongholds();
+        }
         self.shut_down_chunk_system.store(true, Ordering::Relaxed);
         self.level_channel.notify();
 
