@@ -24,7 +24,11 @@ impl BlockEntity for SkullBlockEntity {
         Self: Sized,
     {
         let note_block_sound = nbt.get_string("note_block_sound").map(ToString::to_string);
-        let profile = nbt.get_compound("profile").cloned();
+        let profile = nbt.get_compound("profile").cloned().or_else(|| {
+            let mut profile = NbtCompound::new();
+            profile.put_string("name", nbt.get_string("profile")?.to_owned());
+            Some(profile)
+        });
         let custom_name = nbt
             .get_string("custom_name")
             .or_else(|| nbt.get_string("CustomName"))
@@ -209,5 +213,50 @@ impl SkullBlockEntity {
             profile: Mutex::new(None),
             custom_name: Mutex::new(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placed_item_profile_reaches_chunk_data() {
+        use pumpkin_data::data_component_impl::ProfileImpl;
+        use pumpkin_data::item::Item;
+        use pumpkin_data::item_stack::ItemStack;
+
+        let skull = SkullBlockEntity::new(BlockPos::new(3, 180, 1));
+        let mut stack = ItemStack::new(1, &Item::PLAYER_HEAD);
+        let profile = ProfileImpl {
+            name: Some("Dinnerbone".to_owned()),
+            id: Some([1, -2, 3, -4]),
+            ..ProfileImpl::default()
+        };
+        stack.set_data_component(profile.clone());
+        skull.apply_item_components(&stack);
+        let packet = skull.chunk_data_nbt().unwrap();
+        assert_eq!(
+            packet.get("profile").and_then(ProfileImpl::read_data),
+            Some(profile)
+        );
+    }
+
+    #[test]
+    fn named_profile_survives_save_and_chunk_delivery() {
+        let pos = BlockPos::new(-1, 180, 16);
+        let mut input = NbtCompound::new();
+        input.put_string("profile", "Dinnerbone".to_owned());
+        let skull = SkullBlockEntity::from_nbt(&input, pos);
+        let mut saved = NbtCompound::new();
+        skull.write_internal(&mut saved);
+        let loaded = SkullBlockEntity::from_nbt(&saved, pos);
+        let packet = loaded.chunk_data_nbt().unwrap();
+        assert_eq!(
+            packet
+                .get_compound("profile")
+                .and_then(|p| p.get_string("name")),
+            Some("Dinnerbone")
+        );
     }
 }
