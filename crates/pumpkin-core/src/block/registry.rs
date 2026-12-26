@@ -890,9 +890,7 @@ impl BlockRegistry {
                     world.add_block_entity(reloaded);
                 }
             }
-            if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
-                block_entity.apply_item_components(stack);
-            }
+            world.apply_block_entity_item_components(&final_block_pos, stack);
         }
 
         self.player_placed(

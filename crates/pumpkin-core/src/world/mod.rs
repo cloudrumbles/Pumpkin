@@ -6983,19 +6983,20 @@ impl World {
         }
     }
 
-    pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
+    pub(crate) fn apply_block_entity_item_components(&self, pos: &BlockPos, stack: &ItemStack) {
+        if let Some(block_entity) = self.get_block_entity(pos) {
+            block_entity.apply_item_components(stack);
+            self.store_block_entity_update(&block_entity, block_entity.chunk_data_nbt());
+        }
+    }
+
+    fn store_block_entity_update(
+        &self,
+        block_entity: &Arc<dyn BlockEntity>,
+        block_entity_nbt: Option<NbtCompound>,
+    ) -> bool {
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
-        let block_entity_nbt = block_entity.chunk_data_nbt();
-
-        let packet = block_entity_nbt.as_ref().map(|nbt| {
-            let bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
-            CBlockEntityData::new(
-                block_entity.get_position(),
-                VarInt(block_entity.get_id() as i32),
-                bytes.as_ref().into(),
-            )
-        });
         let full_nbt = block_entity_nbt.map(|mut nbt| {
             nbt.put_string("id", block_entity.resource_location().to_string());
             nbt.put_int("x", block_pos.0.x);
@@ -7004,8 +7005,7 @@ impl World {
             nbt
         });
 
-        let updated = self
-            .level
+        self.level
             .read_chunk_sync(&chunk_pos, |chunk| {
                 let mut pending = chunk
                     .pending_block_entities
@@ -7025,7 +7025,23 @@ impl World {
                 chunk.mark_dirty(true);
                 true
             })
-            .unwrap_or(false);
+            .unwrap_or(false)
+    }
+
+    pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
+        let block_pos = block_entity.get_position();
+        let chunk_pos = block_pos.chunk_position();
+        let block_entity_nbt = block_entity.chunk_data_nbt();
+
+        let packet = block_entity_nbt.as_ref().map(|nbt| {
+            let bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
+            CBlockEntityData::new(
+                block_entity.get_position(),
+                VarInt(block_entity.get_id() as i32),
+                bytes.as_ref().into(),
+            )
+        });
+        let updated = self.store_block_entity_update(block_entity, block_entity_nbt);
         // A replaced or removed entity must not announce itself to either edition.
         if updated {
             if let Some(packet) = packet {
@@ -8157,6 +8173,58 @@ pub(crate) mod tests {
         data.iter()
             .filter_map(|record| record.get_string("id"))
             .collect()
+    }
+
+    async fn placed_item_snapshot(block: &Block, stack: &super::ItemStack) -> NbtCompound {
+        let fixture = TestWorld::new();
+        let pos = BlockPos::new(-2, 64, 7);
+        let coord = pos.chunk_position();
+        let chunk = ChunkData::empty_sync(coord.x, coord.y);
+        fixture.level.loaded_chunks.insert(coord, chunk.clone());
+        fixture
+            .world
+            .set_block_state(&pos, block.default_state.id, super::BlockFlags::NOTIFY_ALL);
+        fixture
+            .world
+            .apply_block_entity_item_components(&pos, stack);
+        fixture.world.flush_block_updates();
+        let live = fixture
+            .world
+            .get_block_entity(&pos)
+            .unwrap()
+            .chunk_data_nbt()
+            .unwrap();
+        let mut snapshot = chunk.pending_block_entities.lock().unwrap()[&pos].clone();
+        for key in ["id", "x", "y", "z"] {
+            snapshot.child_tags.remove(key);
+        }
+        fixture.shutdown().await;
+        assert_eq!(snapshot, live);
+        snapshot
+    }
+
+    #[tokio::test]
+    async fn placed_item_snapshot_includes_skull_owner_before_save() {
+        let mut stack = super::ItemStack::new(1, &pumpkin_data::item::Item::PLAYER_HEAD);
+        stack.set_data_component(pumpkin_data::data_component_impl::ProfileImpl {
+            name: Some("Dinnerbone".to_owned()),
+            ..Default::default()
+        });
+        let snapshot = placed_item_snapshot(&Block::PLAYER_HEAD, &stack).await;
+        assert_eq!(
+            snapshot
+                .get_compound("profile")
+                .and_then(|tag| tag.get_string("name")),
+            Some("Dinnerbone")
+        );
+    }
+
+    #[tokio::test]
+    async fn placed_item_snapshot_includes_sign_wax_before_save() {
+        let mut stack = super::ItemStack::new(1, &pumpkin_data::item::Item::OAK_SIGN);
+        stack.set_data_component(pumpkin_data::data_component_impl::WaxedImpl);
+        let snapshot = placed_item_snapshot(&Block::OAK_SIGN, &stack).await;
+        assert_eq!(snapshot.get_bool("is_waxed"), Some(true));
     }
 
     #[tokio::test]
