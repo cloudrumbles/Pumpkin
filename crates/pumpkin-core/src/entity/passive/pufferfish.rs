@@ -215,7 +215,9 @@ impl Mob for PufferfishEntity {
                 ));
             }
             // Through the player, so `effects_changed` advancements trigger like vanilla.
-            player.add_effect(Self::poison(state));
+            player
+                .living_entity
+                .add_effect_from(Self::poison(state), Some(self));
         }
     }
 

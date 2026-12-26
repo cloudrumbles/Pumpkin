@@ -973,11 +973,17 @@ impl EntityBase for ArrowEntity {
                             crate::item::potion::PotionContents::read_potion_effects(&item_stack),
                             scale,
                             crate::item::potion::PotionApplicationSource::Arrow,
-                            None,
+                            Some(crate::entity::living::EffectSource {
+                                direct: self,
+                                owner: owner_entity.as_deref(),
+                            }),
                         );
 
                         if is_spectral {
-                            living.add_effect(Self::spectral_glowing_effect());
+                            living.add_effect_from(
+                                Self::spectral_glowing_effect(),
+                                Some(owner_entity.as_deref().unwrap_or(self)),
+                            );
                         }
                     }
                 }

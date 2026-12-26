@@ -284,17 +284,20 @@ struct DolphinSwimWithPlayerGoal {
 }
 
 impl DolphinSwimWithPlayerGoal {
-    fn give_grace(&self) {
+    fn give_grace(&self, mob: &dyn Mob) {
         if let Some(player) = self.player.as_ref().and_then(|player| player.get_player()) {
-            player.add_effect(Effect {
-                effect_type: &StatusEffect::DOLPHINS_GRACE,
-                duration: 100,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            });
+            player.living_entity.add_effect_from(
+                Effect {
+                    effect_type: &StatusEffect::DOLPHINS_GRACE,
+                    duration: 100,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                },
+                Some(mob),
+            );
         }
     }
 }
@@ -340,8 +343,8 @@ impl Goal for DolphinSwimWithPlayerGoal {
         })
     }
 
-    fn start(&mut self, _mob: &dyn Mob) {
-        self.give_grace();
+    fn start(&mut self, mob: &dyn Mob) {
+        self.give_grace(mob);
     }
 
     fn stop(&mut self, mob: &dyn Mob) {
@@ -383,7 +386,7 @@ impl Goal for DolphinSwimWithPlayerGoal {
             );
         }
         if target.is_swimming() && mob.get_random().random_range(0..6) == 0 {
-            self.give_grace();
+            self.give_grace(mob);
         }
     }
 

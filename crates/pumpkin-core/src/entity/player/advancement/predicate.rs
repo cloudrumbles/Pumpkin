@@ -1,3 +1,5 @@
+use pumpkin_data::effect::StatusEffect;
+use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{RegistryKey, get_tag_values};
 use serde_json::Value;
 
@@ -1212,7 +1214,10 @@ pub enum CriterionConditions {
     StartedRiding(Option<EntityPredicate>),
     SummonedEntity(EntityPredicate),
     CrafterRecipeCrafted(String),
-    EffectsChanged,
+    EffectsChanged {
+        effects: Vec<EffectPredicate>,
+        source: Option<Box<EntityPredicate>>,
+    },
     SpearMobs {
         count: Option<i32>,
     },
@@ -1578,7 +1583,7 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
             AC::StartedRiding(p) => Self::StartedRiding(p.as_ref().map(from_entity_condition)),
             AC::SummonedEntity(e) => Self::SummonedEntity(from_entity_condition(&e)),
             AC::CrafterRecipeCrafted(r) => Self::CrafterRecipeCrafted(r.to_string()),
-            AC::EffectsChanged => Self::EffectsChanged,
+            AC::EffectsChanged(raw) => Self::parse("minecraft:effects_changed", raw),
             AC::SpearMobs { count } => Self::SpearMobs { count },
             AC::Impossible => Self::Impossible,
             AC::Empty | AC::Tick => Self::Tick,
@@ -1732,7 +1737,47 @@ fn parse_item_pred(val: &Value) -> ItemPredicate {
         .map_or_else(|| ItemPredicate::from_value(val), ItemPredicate::from_value)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectPredicate {
+    effect_type: Option<&'static StatusEffect>,
+    amplifier: Option<IntBounds>,
+    duration: Option<IntBounds>,
+    ambient: Option<bool>,
+    visible: Option<bool>,
+}
+
 impl CriterionConditions {
+    pub fn matches_effects_changed(
+        &self,
+        active: &std::collections::HashMap<
+            &'static StatusEffect,
+            Effect,
+            impl std::hash::BuildHasher,
+        >,
+        source_type: Option<&str>,
+    ) -> bool {
+        let Self::EffectsChanged { effects, source } = self else {
+            return false;
+        };
+        source.as_ref().is_none_or(|expected| {
+            source_type.is_some_and(|actual| expected.matches(actual, None, None))
+        }) && effects.iter().all(|expected| {
+            let Some(effect) = expected.effect_type.and_then(|kind| active.get(kind)) else {
+                return false;
+            };
+            expected
+                .amplifier
+                .as_ref()
+                .is_none_or(|b| b.matches(i64::from(effect.amplifier)))
+                && expected
+                    .duration
+                    .as_ref()
+                    .is_none_or(|b| b.matches(i64::from(effect.duration)))
+                && expected.ambient.is_none_or(|v| v == effect.ambient)
+                && expected.visible.is_none_or(|v| v == effect.show_particles)
+        })
+    }
+
     #[must_use]
     #[expect(clippy::too_many_lines)]
     pub fn parse(trigger: &str, json_str: &str) -> Self {
@@ -2004,7 +2049,24 @@ impl CriterionConditions {
                     .unwrap_or("")
                     .to_string(),
             ),
-            "minecraft:effects_changed" => Self::EffectsChanged,
+            "minecraft:effects_changed" => Self::EffectsChanged {
+                effects: val
+                    .get("effects")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, value)| EffectPredicate {
+                        effect_type: StatusEffect::from_name(
+                            name.strip_prefix("minecraft:").unwrap_or(name),
+                        ),
+                        amplifier: value.get("amplifier").and_then(IntBounds::from_value),
+                        duration: value.get("duration").and_then(IntBounds::from_value),
+                        ambient: value.get("ambient").and_then(Value::as_bool),
+                        visible: value.get("visible").and_then(Value::as_bool),
+                    })
+                    .collect(),
+                source: val.get("source").map(parse_entity_pred).map(Box::new),
+            },
             "minecraft:spear_mobs" => Self::SpearMobs {
                 count: val.get("count").and_then(Value::as_i64).map(|v| v as i32),
             },
@@ -2515,5 +2577,129 @@ mod tests {
             }
             _ => panic!("Expected PlayerInteractedWithEntity variant"),
         }
+    }
+}
+#[cfg(test)]
+mod effects_changed_tests {
+    use super::*;
+    use pumpkin_data::Advancement;
+    use std::collections::HashMap;
+
+    fn condition(advancement: &Advancement) -> CriterionConditions {
+        let [criterion] = advancement.criteria_definitions else {
+            panic!()
+        };
+        assert_eq!(criterion.trigger, "minecraft:effects_changed");
+        CriterionConditions::from(criterion.conditions)
+    }
+
+    fn active_effect(effect_type: &'static StatusEffect) -> Effect {
+        Effect {
+            effect_type,
+            duration: 1200,
+            amplifier: 0,
+            ambient: false,
+            show_particles: false,
+            show_icon: true,
+            blend: false,
+        }
+    }
+
+    #[test]
+    fn effects_changed_requires_every_active_effect_from_the_datapack() {
+        for (advancement, data, count) in [
+            (
+                Advancement::NETHER_ALL_POTIONS,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../assets/datapack/data/minecraft/advancement/nether/all_potions.json"
+                )),
+                17,
+            ),
+            (
+                Advancement::NETHER_ALL_EFFECTS,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../assets/datapack/data/minecraft/advancement/nether/all_effects.json"
+                )),
+                34,
+            ),
+        ] {
+            let condition = condition(advancement);
+            let mut effects = HashMap::from([(
+                &StatusEffect::INVISIBILITY,
+                active_effect(&StatusEffect::INVISIBILITY),
+            )]);
+            assert!(!condition.matches_effects_changed(&effects, None));
+            let data: Value = serde_json::from_str(data).unwrap();
+            let required = data["criteria"]["all_effects"]["conditions"]["effects"]
+                .as_object()
+                .unwrap();
+            assert_eq!(required.len(), count);
+            for id in required.keys() {
+                let kind = StatusEffect::from_minecraft_name(id).unwrap();
+                effects.insert(kind, active_effect(kind));
+            }
+            assert!(condition.matches_effects_changed(&effects, None));
+            for id in required.keys() {
+                let kind = StatusEffect::from_minecraft_name(id).unwrap();
+                effects.remove(&kind);
+                assert!(
+                    !condition.matches_effects_changed(&effects, Some("minecraft:axolotl")),
+                    "missing {id}"
+                );
+                effects.insert(kind, active_effect(kind));
+            }
+        }
+    }
+
+    #[test]
+    fn effects_changed_checks_instance_conditions_together_with_source() {
+        let condition = CriterionConditions::parse(
+            "minecraft:effects_changed",
+            r#"{
+            "effects":{"minecraft:regeneration":{"amplifier":0,"duration":{"min":100},"ambient":false,"visible":false}},
+            "source":{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:entity_type":"minecraft:axolotl"}}
+        }"#,
+        );
+        let mut effects = HashMap::from([(
+            &StatusEffect::REGENERATION,
+            active_effect(&StatusEffect::REGENERATION),
+        )]);
+        assert!(condition.matches_effects_changed(&effects, Some("axolotl")));
+        assert!(!condition.matches_effects_changed(&effects, None));
+        for effect in [
+            Effect {
+                amplifier: 1,
+                ..active_effect(&StatusEffect::REGENERATION)
+            },
+            Effect {
+                duration: 99,
+                ..active_effect(&StatusEffect::REGENERATION)
+            },
+            Effect {
+                ambient: true,
+                ..active_effect(&StatusEffect::REGENERATION)
+            },
+            Effect {
+                show_particles: true,
+                ..active_effect(&StatusEffect::REGENERATION)
+            },
+        ] {
+            effects.insert(effect.effect_type, effect);
+            assert!(!condition.matches_effects_changed(&effects, Some("axolotl")));
+        }
+    }
+
+    #[test]
+    fn effects_changed_requires_the_actual_axolotl_source() {
+        let condition = condition(Advancement::HUSBANDRY_KILL_AXOLOTL_TARGET);
+        let effects = HashMap::from([(
+            &StatusEffect::REGENERATION,
+            active_effect(&StatusEffect::REGENERATION),
+        )]);
+        assert!(!condition.matches_effects_changed(&effects, None));
+        assert!(!condition.matches_effects_changed(&effects, Some("minecraft:pufferfish")));
+        assert!(condition.matches_effects_changed(&effects, Some("minecraft:axolotl")));
     }
 }

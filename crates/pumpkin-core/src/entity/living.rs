@@ -1264,8 +1264,12 @@ impl LivingEntity {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn add_effect(&self, effect: Effect) {
+        self.add_effect_from(effect, None);
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(crate) fn add_effect_from(&self, effect: Effect, source: Option<&dyn EntityBase>) {
         if !self.can_be_affected(&effect) {
             return;
         }
@@ -1408,6 +1412,23 @@ impl LivingEntity {
                 .insert(effect.effect_type, effect);
         }
         self.sync_effect_particles();
+        self.trigger_effects_changed(source);
+    }
+
+    fn trigger_effects_changed(&self, source: Option<&dyn EntityBase>) {
+        if self.entity.entity_type == &EntityType::PLAYER
+            && let Some(player) = self
+                .entity
+                .world
+                .load()
+                .get_player_by_id(self.entity.entity_id)
+        {
+            player.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::EffectsChanged {
+                    source_type: source.map(|entity| entity.get_entity().entity_type.resource_name),
+                },
+            );
+        }
     }
 
     pub(crate) fn apply_player_mode(&self, gamemode: GameMode) {
@@ -1523,6 +1544,7 @@ impl LivingEntity {
 
         if succeeded {
             self.sync_effect_particles();
+            self.trigger_effects_changed(None);
         }
 
         succeeded

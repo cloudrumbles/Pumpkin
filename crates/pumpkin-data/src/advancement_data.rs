@@ -302,7 +302,7 @@ pub enum AdvancementCondition {
     StartedRiding(Option<EntityCondition>),
     SummonedEntity(EntityCondition),
     CrafterRecipeCrafted(&'static str),
-    EffectsChanged,
+    EffectsChanged(&'static str),
     SpearMobs {
         count: Option<i32>,
     },

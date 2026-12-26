@@ -151,7 +151,9 @@ pub enum AdvancementTrigger {
     CrafterRecipeCrafted {
         recipe_id: String,
     },
-    EffectsChanged,
+    EffectsChanged {
+        source_type: Option<&'static str>,
+    },
     SpearMobs {
         count: i32,
     },
@@ -959,8 +961,15 @@ impl Player {
                 );
             }
 
-            AdvancementTrigger::EffectsChanged => {
-                self.trigger_criterion_event("minecraft:effects_changed", |_cond| true);
+            AdvancementTrigger::EffectsChanged { source_type } => {
+                self.trigger_criterion_event("minecraft:effects_changed", |cond| {
+                    let active = self
+                        .living_entity
+                        .active_effects
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    cond.matches_effects_changed(&active, source_type)
+                });
             }
 
             AdvancementTrigger::SpearMobs { count } => {

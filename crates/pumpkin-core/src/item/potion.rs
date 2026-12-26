@@ -145,7 +145,11 @@ impl PotionContents {
                 effect_type,
                 amplifier,
                 source.instant_scale(scale).map(f64::from),
-                effect_source,
+                if source == PotionApplicationSource::Arrow {
+                    None
+                } else {
+                    effect_source
+                },
             ) {
                 // Duration scaling
                 let duration_scale = source.duration_scale(scale);
@@ -164,7 +168,7 @@ impl PotionContents {
                     show_icon,
                     blend: false,
                 };
-                target.add_effect(eff);
+                target.add_effect_from(eff, effect_source.map(|s| s.owner.unwrap_or(s.direct)));
             }
         }
     }
