@@ -4645,7 +4645,7 @@ impl Player {
                                 new_world.dimension.clone(),
                                 biome::hash_seed(new_world.level.seed.0), // seed
                                 self.gamemode.load() as u8,
-                                self.previous_gamemode.load().unwrap_or(self.gamemode.load()) as i8,
+                                self.previous_gamemode_id(),
                                 false,
                                 new_world.is_flat(),
                                 last_death_location,
@@ -5522,6 +5522,10 @@ impl Player {
         self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
     }
 
+    pub(crate) fn previous_gamemode_id(&self) -> i8 {
+        self.previous_gamemode.load().map_or(-1, |mode| mode as i8)
+    }
+
     pub fn set_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
         // We could send the same gamemode without any problems. But why waste bandwidth?
         // assert_ne!(
@@ -5549,10 +5553,12 @@ impl Player {
         }
 
         let gamemode = event.new_gamemode;
+        let previous = self.gamemode.load();
+        if gamemode == previous {
+            return false;
+        }
+        self.previous_gamemode.store(Some(previous));
         self.gamemode.store(gamemode);
-        // TODO: Fix this when mojang fixes it
-        // This is intentional to keep the pure vanilla mojang experience
-        // self.previous_gamemode.store(self.previous_gamemode.load());
         {
             // Use another scope so that we instantly unlock `abilities`.
             let mut abilities = self

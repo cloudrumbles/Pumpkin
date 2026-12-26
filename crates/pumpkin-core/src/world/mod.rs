@@ -3613,10 +3613,7 @@ impl World {
                     self.dimension.clone(),
                     biome::hash_seed(self.level.seed.0), // seed
                     gamemode as u8,
-                    player
-                        .previous_gamemode
-                        .load()
-                        .map_or(-1, |gamemode| gamemode as i8),
+                    player.previous_gamemode_id(),
                     false,
                     self.is_flat(),
                     last_death_location,
@@ -4527,7 +4524,7 @@ impl World {
                     target_world.dimension.clone(),
                     biome::hash_seed(target_world.level.seed.0),
                     player.gamemode.load() as u8,
-                    player.gamemode.load() as i8,
+                    player.previous_gamemode_id(),
                     false,
                     target_world.is_flat(),
                     last_death_location,
