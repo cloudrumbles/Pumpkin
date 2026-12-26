@@ -31,8 +31,8 @@ use crate::block::PlacedArgs;
 use crate::block::PlayerPlacedArgs;
 use crate::block::UseWithItemArgs;
 use crate::block::registry::BlockActionResult;
-use crate::entity::EntityBase;
 use crate::entity::player::Player;
+use crate::entity::{Entity, EntityBase};
 use crate::item::items::dye::DyeItem;
 use crate::item::items::glowing_ink_sac::GlowingInkSacItem;
 use crate::item::items::honeycomb::HoneyCombItem;
@@ -180,7 +180,7 @@ impl SignBlock {
         let (facing, rotation, attached) = if is_wall_hanging {
             Self::calculate_wall_hanging_orientation(args, support, is_sneaking)
         } else if is_hanging {
-            Self::calculate_ceiling_orientation(args, is_sneaking)
+            Self::calculate_ceiling_orientation(args.player.get_entity(), is_sneaking)
         } else if actual_block.name.contains("wall") {
             Self::calculate_wall_orientation(args)
         } else {
@@ -250,25 +250,27 @@ impl SignBlock {
 
     /// Calculates orientation for ceiling-hanging signs.
     fn calculate_ceiling_orientation(
-        args: &OnPlaceArgs,
+        entity: &Entity,
         is_sneaking: bool,
     ) -> (
         Option<pumpkin_data::block_properties::Facing>,
         Option<u8>,
         bool,
     ) {
+        use pumpkin_data::block_properties::HorizontalFacing;
+
         let rotation = if is_sneaking {
-            args.player.get_entity().get_flipped_rotation_16()
+            entity.get_flipped_rotation_16()
         } else {
-            // Snap to nearest cardinal
-            let index = args.player.get_entity().get_flipped_rotation_16();
-            ((index + 2) / 4 * 4) % 16
+            match entity.get_horizontal_facing().opposite() {
+                HorizontalFacing::South => 0,
+                HorizontalFacing::West => 4,
+                HorizontalFacing::North => 8,
+                HorizontalFacing::East => 12,
+            }
         };
 
-        let is_angled = rotation % 4 != 0;
-        let attached = is_angled || is_sneaking;
-
-        (None, Some(rotation), attached)
+        (None, Some(rotation), is_sneaking)
     }
 
     /// Calculates orientation for wall signs.
@@ -856,6 +858,40 @@ fn get_yaw_from_rotation_16(rotation: u8) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ceiling_signs_snap_to_the_nearest_cardinal_only_when_unattached() {
+        let fixture = crate::world::tests::TestWorld::new();
+        let entity = Entity::new(
+            fixture.world.clone(),
+            Vector3::new(1.0, 64.0, 1.0),
+            &pumpkin_data::entity::EntityType::ARMOR_STAND,
+        );
+        for (yaw, rotation) in [
+            (-140.0, 0),
+            (-135.0, 4),
+            (-50.0, 4),
+            (-45.0, 8),
+            (40.0, 8),
+            (45.0_f32.next_down(), 8),
+            (45.0, 12),
+            (130.0, 12),
+            (135.0, 0),
+        ] {
+            entity.set_rotation(yaw, 0.0);
+            assert_eq!(
+                SignBlock::calculate_ceiling_orientation(&entity, false),
+                (None, Some(rotation), false),
+                "yaw {yaw}",
+            );
+        }
+        entity.set_rotation(40.0, 0.0);
+        assert_eq!(
+            SignBlock::calculate_ceiling_orientation(&entity, true),
+            (None, Some(10), true),
+        );
+        fixture.shutdown().await;
+    }
 
     fn placement(block: &Block, waterlogged: bool) -> SignPlacement {
         SignPlacement {

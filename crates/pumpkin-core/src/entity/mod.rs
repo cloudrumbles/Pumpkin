@@ -4033,8 +4033,7 @@ impl Entity {
     }
 
     pub fn get_horizontal_facing(&self) -> HorizontalFacing {
-        let yaw = self.yaw.load();
-        // Use vanilla's formula: floor(angle / 90.0 + 0.5) & 3
+        let yaw = f64::from(self.yaw.load());
         let quarter_turns = ((yaw / 90.0) + 0.5).floor() as i32 & 3;
         match quarter_turns {
             0 => HorizontalFacing::South,
