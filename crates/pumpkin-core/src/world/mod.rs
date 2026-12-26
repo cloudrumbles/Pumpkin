@@ -1031,7 +1031,19 @@ impl World {
             }
             _ => {}
         }
+        let immediate_respawn = new_info.game_rules.immediate_respawn;
         self.level_info.store(Arc::new(new_info));
+        if immediate_respawn != current_info.game_rules.immediate_respawn {
+            let packet = CGameEvent::new(
+                GameEvent::EnabledRespawnScreen,
+                if immediate_respawn { 1.0 } else { 0.0 },
+            );
+            if let Some(server) = self.server.upgrade() {
+                server.broadcast_packet_all(&packet);
+            } else {
+                self.broadcast_packet_all(&packet);
+            }
+        }
         if *rule == GameRule::AdvanceTime {
             if let Some(server) = self.server.upgrade() {
                 for world in server.worlds.load().iter() {
@@ -3566,6 +3578,7 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let show_death_screen = !self.level_info.load().game_rules.immediate_respawn;
         // Send the login packet for our new player
         client
             .send_packet(&CLogin::new(
@@ -3594,7 +3607,7 @@ impl World {
                     .get()
                     .into(), // TODO: sim view dinstance
                 false,
-                true,
+                show_death_screen,
                 false,
                 PlayerSpawnData::new(
                     self.dimension.clone(),
