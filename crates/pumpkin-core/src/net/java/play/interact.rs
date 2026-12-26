@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use pumpkin_data::entity::EntityType;
 
 impl JavaClient {
     #[expect(clippy::too_many_lines)]
@@ -38,8 +39,16 @@ impl JavaClient {
                 return;
             }
             if player.gamemode.load() == GameMode::Spectator {
-                player.camera_target_id.store(Some(entity_id.0));
-                player.try_send_client_packet(&CSetCamera::new(entity_id));
+                let kind = target.get_entity().entity_type.id;
+                if action == ActionType::Attack {
+                    player.camera_target_id.store(Some(entity_id.0));
+                    player.try_send_client_packet(&CSetCamera::new(entity_id));
+                } else if interact.hand.is_some_and(|hand| hand.0 == 0)
+                    && (kind == EntityType::CHEST_MINECART.id
+                        || kind == EntityType::HOPPER_MINECART.id)
+                {
+                    target.interact(player, &mut ItemStack::EMPTY.clone());
+                }
                 return;
             }
             send_cancellable_blocking! {{

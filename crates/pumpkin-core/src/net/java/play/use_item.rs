@@ -21,6 +21,9 @@ impl JavaClient {
             return;
         }
         self.update_sequence(use_item.sequence.0);
+        if player.gamemode.load() == GameMode::Spectator {
+            return;
+        }
 
         let mut item_in_hand = inventory.get_stack_in_hand(hand);
 
