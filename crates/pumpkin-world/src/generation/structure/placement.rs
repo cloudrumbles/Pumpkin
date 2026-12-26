@@ -711,6 +711,23 @@ mod tests {
         is_start_chunk, should_generate_structure,
     };
 
+    #[tokio::test]
+    async fn bare_level_does_not_prewarm_a_replaceable_generator() {
+        let root = tempfile::TempDir::new().unwrap();
+        let level = crate::level::Level::from_root_folder(
+            &pumpkin_config::world::LevelConfig::default(),
+            root.path().to_owned(),
+            0,
+            pumpkin_data::dimension::Dimension::OVERWORLD,
+        );
+        let generator = level.world_gen();
+        let cache = generator.global_structure_cache().unwrap();
+        let started = cache.stronghold_job_started.is_completed();
+        level.shutdown().await;
+        assert!(cache.stronghold_job.is_some());
+        assert!(!started, "only the final playable generator should prewarm");
+    }
+
     #[test]
     fn concurrent_structure_requests_share_computation() {
         use std::sync::{

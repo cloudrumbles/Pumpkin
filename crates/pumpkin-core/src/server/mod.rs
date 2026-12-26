@@ -483,9 +483,6 @@ impl Server {
                 {
                     vanilla.use_diffusion(terrain);
                 }
-                if let Some(cache) = generator.global_structure_cache() {
-                    cache.ensure_strongholds_generated();
-                }
                 level.set_world_gen(Arc::from(generator));
             }
             let world = Arc::new(World::load(

@@ -375,7 +375,12 @@ impl World {
         block_registry: Arc<BlockRegistry>,
         server: Weak<Server>,
     ) -> Self {
-        // TODO
+        // The server may replace the level's initial generator (terrain diffusion).
+        // Prewarm only the selected one, before players can use eyes or /locate.
+        if let Some(cache) = level.world_gen().global_structure_cache() {
+            cache.ensure_strongholds_generated();
+        }
+
         let generation_settings = NoiseSettings::from_dimension(&dimension);
 
         // Load portal POI from disk (PoiStorage::new automatically loads from disk if files exist)
