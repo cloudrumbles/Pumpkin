@@ -5842,7 +5842,9 @@ impl Player {
             (EquipmentSlot::OFF_HAND, off_hand_item),
         ];
         self.living_entity.send_equipment_changes(equipment);
-        // todo this.player.stopUsingItem();
+        if self.living_entity.used_item_hand().is_some() {
+            self.living_entity.clear_active_hand();
+        }
     }
 
     #[must_use]

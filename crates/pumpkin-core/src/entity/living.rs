@@ -888,6 +888,29 @@ impl LivingEntity {
         self.entity.send_bedrock_actor_data(&meta);
     }
 
+    pub(crate) fn used_item_hand(&self) -> Option<Hand> {
+        *self
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn current_use_item(&self, caller: &dyn EntityBase) -> Option<(Hand, ItemStack)> {
+        let hand = self.used_item_hand()?;
+        let active = self
+            .item_in_use
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let item = active.as_ref()?;
+        let Some(player) = caller.get_player() else {
+            return Some((hand, item.clone()));
+        };
+        let id = item.item.id;
+        drop(active);
+        let held = player.inventory.get_stack_in_hand(hand);
+        (!held.is_empty() && held.item.id == id).then_some((hand, held))
+    }
+
     pub fn clear_active_hand(&self) {
         *self
             .item_in_use
@@ -4136,15 +4159,12 @@ impl EntityBase for LivingEntity {
         if let Some(player) = caller.get_player() {
             let remaining_use_ticks = self.item_use_time.load(Ordering::Relaxed);
             if remaining_use_ticks > 0 {
-                let item_in_use = self
-                    .item_in_use
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                if let Some(item) = item_in_use.as_ref() {
+                if let Some((_, item)) = self.current_use_item(caller) {
                     server
                         .item_registry
-                        .on_use_tick(item, player, remaining_use_ticks);
+                        .on_use_tick(&item, player, remaining_use_ticks);
+                } else {
+                    self.clear_active_hand();
                 }
             }
         }
@@ -4173,12 +4193,7 @@ impl EntityBase for LivingEntity {
         if self.item_use_time.load(Ordering::Relaxed) > 0
             && self.item_use_time.fetch_sub(1, Ordering::Relaxed) <= 1
         {
-            let item_in_use = self
-                .item_in_use
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if let Some(item) = item_in_use.as_ref() {
+            if let Some((hand, ref item)) = self.current_use_item(caller) {
                 // Consume item
                 if let Some(food) = item.get_data_component::<FoodImpl>()
                     && let Some(player) = caller.get_player()
@@ -4277,41 +4292,9 @@ impl EntityBase for LivingEntity {
                         }
                     };
 
-                    // Prefer modifying the exact stack that matches the consumed item:
-                    // 1) selected hotbar (held_item)
-                    // 2) off-hand
-                    // 3) fallback to active_hand if the above didn't match
-                    let mut handled = false;
-
-                    // Check main hand (hotbar selected)
-                    let held = player.inventory.held_item();
+                    let held = player.inventory.get_stack_in_hand(hand);
                     if held.are_items_and_components_equal(item) {
-                        player.inventory.set_held_item(finish_using(held));
-                        handled = true;
-                    }
-
-                    if !handled {
-                        // Check off-hand
-                        let off_hand = player.inventory.off_hand_item();
-                        if off_hand.are_items_and_components_equal(item) {
-                            player
-                                .inventory
-                                .set_stack_in_hand(Hand::Left, finish_using(off_hand));
-                            handled = true;
-                        }
-                    }
-
-                    if !handled {
-                        // Use stored active_hand (as a fallback)
-                        let active_hand = *self
-                            .active_hand
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let hand_to_modify = active_hand.unwrap_or(Hand::Right);
-                        let item_stack = self.get_stack_in_hand(caller, hand_to_modify);
-                        player
-                            .inventory
-                            .set_stack_in_hand(hand_to_modify, finish_using(item_stack));
+                        player.inventory.set_stack_in_hand(hand, finish_using(held));
                     }
 
                     if let Some(cooldown) = item.get_use_cooldown() {
@@ -4322,9 +4305,8 @@ impl EntityBase for LivingEntity {
                         player.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
                     }
                 }
-
-                self.clear_active_hand();
             }
+            self.clear_active_hand();
         }
 
         if self.hurt_cooldown.load(Relaxed) > 0 {
