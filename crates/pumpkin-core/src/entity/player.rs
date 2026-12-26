@@ -7093,9 +7093,13 @@ impl Player {
         };
 
         if all {
-            world.broadcast_editioned(&je_packet, &be_packet);
+            world.send_to_tracking_players_and_self_editioned(
+                self.get_entity(),
+                &je_packet,
+                &be_packet,
+            );
         } else {
-            world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
+            world.send_to_tracking_players_editioned(self.get_entity(), &je_packet, &be_packet);
         }
     }
 
@@ -7651,10 +7655,8 @@ impl EntityBase for Player {
             let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
             self.request_teleport(position, yaw, pitch);
             let entity = self.get_entity();
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
+            world.send_to_tracking_players(
+                entity,
                 &CEntityPositionSync::new(
                     self.living_entity.entity.entity_id.into(),
                     position,

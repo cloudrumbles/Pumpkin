@@ -1364,17 +1364,19 @@ impl World {
     /// protocol version since the tracked data index differs between versions.
     fn broadcast_skin_parts<B: BClientPacket>(
         &self,
-        except: &[uuid::Uuid],
         entity_id: i32,
         skin_parts: u8,
         be_packet: &B,
     ) {
+        let Some(tracked) = self.entity_tracker.get_tracked_entity(entity_id) else {
+            return;
+        };
         let players = self.players.load();
         let mut java_recipients = Vec::new();
         let mut bedrock_recipients = Vec::new();
 
         for p in players.iter() {
-            if except.contains(&p.gameprofile.id) {
+            if !tracked.is_seen_by(&p.gameprofile.id) {
                 continue;
             }
             match p.client.as_ref() {
@@ -3499,12 +3501,7 @@ impl World {
         // Broadcast metadata to Java players so they can correctly interact with the new player
         let skin_parts = player.config.load().skin_parts;
 
-        self.broadcast_skin_parts(
-            &[gameprofile.id],
-            runtime_id as i32,
-            skin_parts,
-            &actor_data,
-        );
+        self.broadcast_skin_parts(runtime_id as i32, skin_parts, &actor_data);
 
         // 2. Spawn existing players for our new Bedrock client
         let players = self.players.load();
@@ -3881,7 +3878,6 @@ impl World {
         let skin_parts = player.config.load().skin_parts;
 
         self.broadcast_skin_parts(
-            &[gameprofile.id],
             entity_id,
             skin_parts,
             &CSetActorData {
@@ -3907,6 +3903,13 @@ impl World {
                 player.client.try_enqueue_packet_editioned(java, bedrock);
             });
 
+            if !self
+                .entity_tracker
+                .get_tracked_entity(existing_player.entity_id())
+                .is_some_and(|tracked| tracked.is_seen_by(&id))
+            {
+                continue;
+            }
             let config = existing_player.config.load();
             let mut buf = Vec::new();
             {
