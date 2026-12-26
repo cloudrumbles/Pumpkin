@@ -1383,11 +1383,22 @@ impl LivingEntity {
             ambient: effect.ambient,
         };
 
-        let chunk_pos = self.entity.chunk_pos.load();
-        self.entity
-            .world
-            .load()
-            .broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+        {
+            let world = self.entity.world.load();
+            if self.entity.entity_type == &EntityType::PLAYER {
+                world.send_to_tracking_players_and_self_editioned(
+                    &self.entity,
+                    &je_packet,
+                    &be_packet,
+                );
+            } else {
+                world.broadcast_to_chunk_editioned(
+                    self.entity.chunk_pos.load(),
+                    &je_packet,
+                    &be_packet,
+                );
+            }
+        }
         if effect.effect_type != &StatusEffect::INSTANT_HEALTH
             && effect.effect_type != &StatusEffect::INSTANT_DAMAGE
         {
