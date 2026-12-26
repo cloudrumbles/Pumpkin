@@ -910,6 +910,20 @@ impl World {
         }
     }
 
+    fn publish_player_spawn(&self, player: &Player, spawn: &CSpawnEntity) {
+        let entity = player.get_entity();
+        self.send_to_tracking_players(entity, spawn);
+        if let Some(metadata) = entity
+            .synched_data
+            .get_non_default_values_for_version(&CURRENT_MC_VERSION)
+        {
+            self.send_to_tracking_players(
+                entity,
+                &CSetEntityMetadata::new(player.entity_id().into(), metadata),
+            );
+        }
+    }
+
     pub fn send_to_tracking_players_bedrock<P: BClientPacket + Sync>(
         &self,
         entity: &Entity,
@@ -3462,8 +3476,8 @@ impl World {
         );
 
         // Bedrock gets `AddPlayer` from the tracker.
-        self.broadcast_packet_except(
-            &[gameprofile.id],
+        self.publish_player_spawn(
+            &player,
             &CSpawnEntity::new(
                 (runtime_id as i32).into(),
                 gameprofile.id,
@@ -3848,7 +3862,6 @@ impl World {
 
         let gameprofile = &player.gameprofile;
 
-        // Spawn the player for every Java client
         // Bedrock gets `AddPlayer` from the tracker.
         let spawn_entity = CSpawnEntity::new(
             entity_id.into(),
@@ -3862,7 +3875,7 @@ impl World {
             velocity,
         );
 
-        self.broadcast_packet_except(&[player.gameprofile.id], &spawn_entity);
+        self.publish_player_spawn(&player, &spawn_entity);
 
         // Broadcast metadata to Java players so they can correctly interact with the new player
         let skin_parts = player.config.load().skin_parts;

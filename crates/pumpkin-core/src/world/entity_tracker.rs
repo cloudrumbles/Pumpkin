@@ -26,7 +26,6 @@ use pumpkin_protocol::java::client::play::{
     Metadata,
 };
 use pumpkin_protocol::{BClientPacket, ClientPacket};
-use pumpkin_util::GameMode;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{pack_degrees, position::chunk_section_from_pos};
@@ -75,6 +74,29 @@ struct PlayerViewSnapshot<'a> {
     view_distance: i32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PlayerVisibility {
+    spectator: bool,
+    own_camera: bool,
+}
+
+impl PlayerVisibility {
+    fn from_player(player: &Player) -> Self {
+        Self {
+            spectator: player.is_spectator(),
+            own_camera: player.get_camera_entity_id() == player.entity_id(),
+        }
+    }
+
+    fn visible_to(self, spectator: bool) -> bool {
+        if spectator {
+            self.own_camera
+        } else {
+            !self.spectator
+        }
+    }
+}
+
 pub struct TrackedEntity {
     pub entity: Arc<dyn EntityBase>,
     pub entity_id: i32,
@@ -85,6 +107,7 @@ pub struct TrackedEntity {
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
     pub last_section_pos: AtomicCell<Vector3<i32>>,
+    last_visibility: AtomicCell<Option<PlayerVisibility>>,
     pos_dirty: AtomicBool,
     tick_count: AtomicU32,
     teleport_delay: AtomicU32,
@@ -121,6 +144,9 @@ impl TrackedEntity {
         base.last_sent_head_yaw.store(rot[2], Relaxed);
         let last_section_pos = chunk_section_from_pos(&base.block_pos.load());
         Self {
+            last_visibility: AtomicCell::new(
+                entity.get_player().map(PlayerVisibility::from_player),
+            ),
             entity,
             entity_id,
             tracking_range: range,
@@ -420,8 +446,7 @@ impl TrackedEntity {
 
     fn broadcast_to_player(&self, player: &Player) -> bool {
         self.entity.get_player().is_none_or(|target_player| {
-            player.gamemode.load() == GameMode::Spectator
-                || target_player.gamemode.load() != GameMode::Spectator
+            PlayerVisibility::from_player(target_player).visible_to(player.is_spectator())
         })
     }
 
@@ -1301,7 +1326,11 @@ impl EntityTracker {
                 let old_pos = tracked.last_section_pos.load();
                 let section_changed = old_pos != new_pos;
                 let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
-                if !section_changed && !sub_section_moved {
+                let visibility_changed = tracked.entity.get_player().is_some_and(|player| {
+                    let current = Some(PlayerVisibility::from_player(player));
+                    tracked.last_visibility.swap(current) != current
+                });
+                if !section_changed && !sub_section_moved && !visibility_changed {
                     None
                 } else {
                     *moved_slot = true;
@@ -1337,5 +1366,28 @@ impl EntityTracker {
                 tracked.entity.get_entity().send_dirty_entity_data();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::PlayerVisibility;
+
+    #[test]
+    fn spectator_visibility_depends_on_the_targets_camera_and_the_observers_mode() {
+        let mut target = PlayerVisibility {
+            spectator: false,
+            own_camera: true,
+        };
+        assert!(target.visible_to(false));
+        assert!(target.visible_to(true));
+        target.spectator = true;
+        assert!(!target.visible_to(false));
+        assert!(target.visible_to(true));
+        target.own_camera = false;
+        assert!(!target.visible_to(true));
+        assert!(!target.visible_to(false));
+        target.own_camera = true;
+        assert!(target.visible_to(true));
     }
 }

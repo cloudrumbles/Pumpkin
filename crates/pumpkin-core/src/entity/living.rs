@@ -101,6 +101,7 @@ pub struct LivingEntity {
     pub dead: AtomicBool,
     /// The distance the entity has been falling.
     pub fall_distance: AtomicCell<f32>,
+    spectator_visibility: AtomicBool,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
     pub equipment_drop_chances: Arc<std::sync::Mutex<FxHashMap<EquipmentSlot, f32>>>,
@@ -355,6 +356,7 @@ impl LivingEntity {
             active_hand: std::sync::Mutex::new(None),
             recent_kinetic_enemies: std::sync::Mutex::new(FxHashMap::default()),
             livings_flags: AtomicU8::new(0),
+            spectator_visibility: AtomicBool::new(false),
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
             entity_equipment: Arc::new(std::sync::Mutex::new(EntityEquipment::new())),
             equipment_drop_chances: Arc::new(std::sync::Mutex::new(FxHashMap::default())),
@@ -1336,7 +1338,9 @@ impl LivingEntity {
         }
 
         // Apply invisible effect
-        if effect.effect_type == &StatusEffect::INVISIBILITY {
+        if effect.effect_type == &StatusEffect::INVISIBILITY
+            && self.entity.entity_type != &EntityType::PLAYER
+        {
             self.entity.set_invisible(true);
         }
 
@@ -1395,16 +1399,29 @@ impl LivingEntity {
         self.sync_effect_particles();
     }
 
+    pub(crate) fn apply_player_mode(&self, gamemode: GameMode) {
+        self.entity.invulnerable.store(
+            matches!(gamemode, GameMode::Creative | GameMode::Spectator),
+            Ordering::Relaxed,
+        );
+        let spectator = gamemode == GameMode::Spectator;
+        self.entity.no_physics.store(spectator, Relaxed);
+        self.spectator_visibility.store(spectator, Relaxed);
+        self.sync_effect_particles();
+    }
+
     fn sync_effect_particles(&self) {
         let effects = self
             .active_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let has_effects = !effects.is_empty();
+        let spectator = self.spectator_visibility.load(Relaxed);
+        let invisible = spectator || effects.contains_key(&StatusEffect::INVISIBILITY);
+        let has_effects = !spectator && !effects.is_empty();
         let particles = EffectParticles(
             effects
                 .values()
-                .filter(|effect| effect.show_particles)
+                .filter(|effect| !spectator && effect.show_particles)
                 .map(EffectParticle::from_effect)
                 .collect(),
         );
@@ -1414,6 +1431,9 @@ impl LivingEntity {
             .all(|effect| effect.ambient);
         drop(effects);
 
+        if self.entity.entity_type == &EntityType::PLAYER {
+            self.entity.set_invisible(invisible);
+        }
         self.entity
             .set_synced_data(tracked_data::living_entity::EFFECT_PARTICLES, particles);
         if has_effects {
@@ -1479,7 +1499,9 @@ impl LivingEntity {
         }
 
         // If invisible effect removed, disable invisibility
-        if effect_type == &StatusEffect::INVISIBILITY {
+        if effect_type == &StatusEffect::INVISIBILITY
+            && self.entity.entity_type != &EntityType::PLAYER
+        {
             self.entity.set_invisible(false);
         }
 
@@ -4986,6 +5008,53 @@ mod tests {
             LivingEntity::hurt_sound_for_entity(&EntityType::ITEM),
             Sound::EntityGenericHurt
         );
+    }
+
+    #[tokio::test]
+    async fn spectator_visibility_survives_effect_removal_and_restores_active_effects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let living = LivingEntity::new(Entity::new(
+            world,
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::PLAYER,
+        ));
+        let effect = || Effect {
+            effect_type: &StatusEffect::INVISIBILITY,
+            duration: 200,
+            amplifier: 0,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        };
+        let metadata = || {
+            living
+                .entity
+                .synched_data
+                .get_non_default_values_for_version(
+                    &pumpkin_util::version::JavaMinecraftVersion::V_26_3,
+                )
+                .unwrap_or_default()
+        };
+        living.apply_player_mode(GameMode::Spectator);
+        assert!(living.entity.invisible.load(Relaxed));
+        assert!(metadata().windows(3).any(|w| w == [0, 0, 0x20]));
+        living.add_effect(effect());
+        assert!(metadata().windows(3).any(|w| w == [10, 17, 0]));
+        assert!(living.remove_effect(&StatusEffect::INVISIBILITY));
+        assert!(living.entity.invisible.load(Relaxed));
+        living.apply_player_mode(GameMode::Survival);
+        assert!(!living.entity.invisible.load(Relaxed));
+        living.add_effect(effect());
+        living.apply_player_mode(GameMode::Spectator);
+        living.apply_player_mode(GameMode::Creative);
+        assert!(living.entity.invisible.load(Relaxed));
+        assert!(metadata().windows(3).any(|w| w == [10, 17, 1]));
+        assert!(living.remove_effect(&StatusEffect::INVISIBILITY));
+        assert!(!living.entity.invisible.load(Relaxed));
+        Ok(())
     }
 
     #[test]

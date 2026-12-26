@@ -899,14 +899,7 @@ impl Player {
             Vector3::new(0.0, 100.0, 0.0),
             &EntityType::PLAYER,
         ));
-        living_entity.entity.invulnerable.store(
-            matches!(gamemode, GameMode::Creative | GameMode::Spectator),
-            Ordering::Relaxed,
-        );
-        living_entity
-            .entity
-            .no_physics
-            .store(gamemode == GameMode::Spectator, Ordering::Relaxed);
+        living_entity.apply_player_mode(gamemode);
         if gamemode == GameMode::Spectator {
             living_entity
                 .entity
@@ -5594,14 +5587,7 @@ impl Player {
             self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
         }
 
-        self.living_entity.entity.invulnerable.store(
-            matches!(gamemode, GameMode::Creative | GameMode::Spectator),
-            Ordering::Relaxed,
-        );
-        self.living_entity
-            .entity
-            .no_physics
-            .store(gamemode == GameMode::Spectator, Ordering::Relaxed);
+        self.living_entity.apply_player_mode(gamemode);
         self.living_entity
             .entity
             .world
@@ -8011,14 +7997,7 @@ impl EntityBase for Player {
             }
         }
 
-        self.living_entity.entity.invulnerable.store(
-            matches!(gamemode, GameMode::Creative | GameMode::Spectator),
-            Ordering::Relaxed,
-        );
-        self.living_entity
-            .entity
-            .no_physics
-            .store(gamemode == GameMode::Spectator, Ordering::Relaxed);
+        self.living_entity.apply_player_mode(gamemode);
         if gamemode == GameMode::Spectator {
             self.living_entity
                 .entity
