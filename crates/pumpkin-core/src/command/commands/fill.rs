@@ -11,7 +11,7 @@ use pumpkin_world::world::BlockFlags;
 use crate::command::argument_builder::{
     ArgumentBuilder, RequiredArgumentBuilder, argument, command, literal,
 };
-use crate::command::argument_types::block::BlockStateArgumentType;
+use crate::command::argument_types::block::{BlockStateArgument, BlockStateArgumentType};
 use crate::command::argument_types::block_predicate::{BlockPredicate, BlockPredicateArgumentType};
 use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType;
 use crate::command::context::command_context::CommandContext;
@@ -55,11 +55,12 @@ fn fill_blocks(
     source: &CommandSource,
     from: BlockPos,
     to: BlockPos,
-    target_state_id: BlockStateId,
+    target: &BlockStateArgument,
     mode: FillMode,
     filter: Option<&BlockPredicate>,
     strict: bool,
 ) -> Result<i32, CommandSyntaxError> {
+    let target_state_id = target.state.id;
     let min_x = from.0.x.min(to.0.x);
     let min_y = from.0.y.min(to.0.y);
     let min_z = from.0.z.min(to.0.z);
@@ -235,12 +236,15 @@ fn fill_blocks(
     world.queue_block_updates(&client_updates);
 
     // Vanilla runs onPlace for every placed block unless strict sets UPDATE_SKIP_ON_PLACE.
-    if !strict {
-        for (pos, old_id, new_id) in changed_positions {
+    for (pos, old_id, new_id) in changed_positions {
+        if !strict {
             let new_block = Block::from_state_id(new_id);
             if Block::from_state_id(old_id) != new_block && world.get_block(&pos) == new_block {
                 world.on_block_placed(&pos, new_block, new_id, old_id, false);
             }
+        }
+        if new_id == target_state_id {
+            super::setblock::apply_block_nbt(&world, pos, target);
         }
     }
     world.flush_block_updates();
@@ -279,7 +283,7 @@ impl CommandExecutor for FillExecutor {
             &context.source,
             from,
             to,
-            block_state.state.id,
+            block_state,
             self.mode,
             filter.as_ref(),
             self.strict,

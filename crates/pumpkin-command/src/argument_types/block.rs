@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use crate::{
     argument_types::argument_type::{ArgumentType, JavaClientArgumentType},
+    argument_types::nbt::NbtCompoundArgumentType,
     context::command_context::CommandContext,
     errors::command_syntax_error::CommandSyntaxError,
     errors::error_types::CommandErrorType,
@@ -9,6 +10,7 @@ use crate::{
     suggestion::suggestions::{Suggestions, SuggestionsBuilder},
 };
 use pumpkin_data::{Block, BlockState, Property, translation};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::text::TextComponent;
 
 pub const INVALID_BLOCK_ERROR_TYPE: CommandErrorType<1> = CommandErrorType::new(
@@ -64,8 +66,9 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for BlockArgumentType {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BlockStateArgument {
+    pub nbt: Option<NbtCompound>,
     pub block: &'static Block,
     pub state: &'static BlockState,
 }
@@ -79,7 +82,8 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for BlockStateArgumentType
     fn parse(&self, reader: &mut StringReader) -> Result<Self::Item, CommandSyntaxError> {
         let block = parse_block(reader)?;
         let state = parse_state_properties(reader, block)?;
-        Ok(BlockStateArgument { block, state })
+        let nbt = parse_nbt(reader)?;
+        Ok(BlockStateArgument { block, state, nbt })
     }
 
     fn client_side_parser(&self) -> JavaClientArgumentType {
@@ -96,11 +100,23 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for BlockStateArgumentType
 }
 
 impl BlockStateArgumentType {
-    pub fn get<S: crate::source::CommandSource>(
-        context: &CommandContext<S>,
+    pub fn get<'a, S: crate::source::CommandSource>(
+        context: &'a CommandContext<S>,
         name: &str,
-    ) -> Result<BlockStateArgument, CommandSyntaxError> {
-        context.get_argument::<BlockStateArgument>(name).copied()
+    ) -> Result<&'a BlockStateArgument, CommandSyntaxError> {
+        context.get_argument(name)
+    }
+}
+
+pub(super) fn parse_nbt(
+    reader: &mut StringReader,
+) -> Result<Option<NbtCompound>, CommandSyntaxError> {
+    if reader.peek() == Some('{') {
+        let tag =
+            ArgumentType::<crate::source::DummySource>::parse(&NbtCompoundArgumentType, reader)?;
+        Ok(Some(tag))
+    } else {
+        Ok(None)
     }
 }
 
@@ -268,6 +284,25 @@ mod tests {
     };
     use crate::source::DummySource;
     use crate::string_reader::StringReader;
+
+    #[test]
+    fn consumes_inline_block_entity_data_before_mode() {
+        for input in [
+            r#"minecraft:player_head[rotation=4]{profile:{name:"Notch"}} replace"#,
+            r#"player_wall_head{profile:"jeb_"} keep"#,
+        ] {
+            let mut reader = StringReader::new(input);
+            ArgumentType::<DummySource>::parse(&BlockStateArgumentType, &mut reader)
+                .expect("block state with profile");
+            assert_eq!(reader.cursor(), input.rfind(' ').unwrap());
+        }
+    }
+
+    #[test]
+    fn rejects_unterminated_block_entity_data() {
+        let mut reader = StringReader::new(r#"player_head{profile:{name:"Notch"}"#);
+        assert!(ArgumentType::<DummySource>::parse(&BlockStateArgumentType, &mut reader).is_err());
+    }
 
     #[test]
     fn parses_block_state_properties_over_default_state() {

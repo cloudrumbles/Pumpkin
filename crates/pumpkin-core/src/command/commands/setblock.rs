@@ -1,11 +1,12 @@
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
 use pumpkin_world::world::BlockFlags;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
-use crate::command::argument_types::block::BlockStateArgumentType;
+use crate::command::argument_types::block::{BlockStateArgument, BlockStateArgumentType};
 use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
@@ -35,11 +36,36 @@ enum Mode {
     Strict,
 }
 
+pub(super) fn apply_block_nbt(
+    world: &crate::world::World,
+    pos: BlockPos,
+    input: &BlockStateArgument,
+) {
+    let Some(tag) = &input.nbt else {
+        return;
+    };
+    if input.state.block_entity_type == u16::MAX || world.get_block(&pos) != input.block {
+        return;
+    }
+    let Some(entity) = world.get_block_entity(&pos).or_else(|| {
+        crate::block::entities::create_block_entity(input.state.block_entity_type, pos)
+    }) else {
+        return;
+    };
+    let mut data = tag.clone();
+    data.put_string("id", entity.resource_location().to_owned());
+    data.put_int("x", pos.0.x);
+    data.put_int("y", pos.0.y);
+    data.put_int("z", pos.0.z);
+    world.add_block_entity_nbt(pos, &data);
+}
+
 struct SetBlockExecutor(Mode);
 
 impl CommandExecutor for SetBlockExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let block_state_id = BlockStateArgumentType::get(context, "block")?.state.id;
+        let input = BlockStateArgumentType::get(context, "block")?;
+        let block_state_id = input.state.id;
         let mode = self.0;
         let world = context.source.world();
         let pos = BlockPosArgumentType::get_loaded_block_pos(context, "pos")?;
@@ -92,6 +118,7 @@ impl CommandExecutor for SetBlockExecutor {
         };
 
         if success {
+            apply_block_nbt(world, pos, input);
             world.flush_block_updates();
             context.source.send_feedback(
                 TextComponent::translate_cross(
@@ -131,4 +158,84 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             ),
         ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::commands::fill;
+    use crate::command::context::command_source::CommandSource;
+    use crate::world::tests::TestWorld;
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_world::chunk::ChunkData;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn inline_profiles_reach_block_entity_updates_for_setblock_and_fill() {
+        let fixture = TestWorld::new();
+        let chunk = BlockPos::new(1, 64, 1).chunk_position();
+        fixture
+            .level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        let source = Arc::new(CommandSource::dummy().with_world(fixture.world.clone()));
+        let mut dispatcher = CommandDispatcher::new();
+        let registry = PermissionRegistry::default();
+        register(&mut dispatcher, &registry);
+        fill::register(&mut dispatcher, &registry);
+        for (command, positions, name) in [
+            (
+                r#"setblock 1 64 1 minecraft:player_head[rotation=4]{profile:"Dinnerbone",x:12,id:"minecraft:chest"}"#,
+                1..=1,
+                "Dinnerbone",
+            ),
+            (
+                r#"fill 2 64 1 3 64 1 player_wall_head[facing=north]{profile:{name:"jeb_"}} strict"#,
+                2..=3,
+                "jeb_",
+            ),
+            (
+                r#"fill 2 64 1 3 64 1 player_wall_head[facing=north]{profile:{name:"Notch"}} replace"#,
+                2..=3,
+                "Notch",
+            ),
+        ] {
+            assert_eq!(
+                dispatcher.execute_input(command, &source).unwrap(),
+                positions.clone().count() as i32
+            );
+            for x in positions {
+                let pos = BlockPos::new(x, 64, 1);
+                let entity = fixture.world.get_block_entity(&pos).unwrap();
+                assert_eq!(entity.get_position(), pos);
+                assert_eq!(entity.resource_location(), "minecraft:skull");
+                let update = entity.chunk_data_nbt().unwrap();
+                assert_eq!(
+                    update
+                        .get_compound("profile")
+                        .and_then(|p| p.get_string("name")),
+                    Some(name)
+                );
+            }
+        }
+        assert!(
+            dispatcher
+                .execute_input(
+                    r#"setblock 1 64 1 player_head{profile:"wrong"} keep"#,
+                    &source
+                )
+                .is_err()
+        );
+        let saved = fixture
+            .world
+            .get_block_entity_nbt(&BlockPos::new(1, 64, 1))
+            .unwrap();
+        assert_eq!(
+            saved
+                .get_compound("profile")
+                .and_then(|p| p.get_string("name")),
+            Some("Dinnerbone")
+        );
+        fixture.shutdown().await;
+    }
 }

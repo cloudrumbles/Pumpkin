@@ -7,8 +7,7 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
 
 use crate::argument_types::argument_type::{ArgumentType, JavaClientArgumentType};
-use crate::argument_types::block::INVALID_BLOCK_ERROR_TYPE;
-use crate::argument_types::nbt::NbtCompoundArgumentType;
+use crate::argument_types::block::{INVALID_BLOCK_ERROR_TYPE, parse_nbt};
 use crate::argument_types::nbt_path::compare_nbt;
 use crate::context::command_context::CommandContext;
 use crate::errors::command_syntax_error::CommandSyntaxError;
@@ -155,16 +154,6 @@ fn parse_properties(
         }
     }
     Ok(properties)
-}
-
-fn parse_nbt(reader: &mut StringReader) -> Result<Option<NbtCompound>, CommandSyntaxError> {
-    if reader.peek() == Some('{') {
-        let tag =
-            ArgumentType::<crate::source::DummySource>::parse(&NbtCompoundArgumentType, reader)?;
-        Ok(Some(tag))
-    } else {
-        Ok(None)
-    }
 }
 
 pub struct BlockPredicateArgumentType;
