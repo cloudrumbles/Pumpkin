@@ -302,6 +302,10 @@ impl BlockDataAccessor {
         }
         Ok(Self { pos, world })
     }
+
+    fn position_components(&self) -> [TextComponent; 3] {
+        [self.pos.0.x, self.pos.0.y, self.pos.0.z].map(|v| TextComponent::text(v.to_string()))
+    }
 }
 
 impl DataAccessor for BlockDataAccessor {
@@ -325,42 +329,39 @@ impl DataAccessor for BlockDataAccessor {
     }
 
     fn get_modified_success(&self) -> TextComponent {
-        TextComponent::translate_cross(
+        let [x, y, z] = self.position_components();
+        pumpkin_macros::translate_cross!(
             translation::java::COMMANDS_DATA_BLOCK_MODIFIED,
             translation::java::COMMANDS_DATA_BLOCK_MODIFIED,
-            [TextComponent::text(format!(
-                "{}, {}, {}",
-                self.pos.0.x, self.pos.0.y, self.pos.0.z
-            ))],
+            x,
+            y,
+            z,
         )
     }
 
     fn get_print_success(&self, data: &NbtTag) -> TextComponent {
-        TextComponent::translate_cross(
+        let [x, y, z] = self.position_components();
+        pumpkin_macros::translate_cross!(
             translation::java::COMMANDS_DATA_BLOCK_QUERY,
             translation::java::COMMANDS_DATA_BLOCK_QUERY,
-            [
-                TextComponent::text(format!(
-                    "{}, {}, {}",
-                    self.pos.0.x, self.pos.0.y, self.pos.0.z
-                )),
-                snbt_colorful_display(data, 0),
-            ],
+            x,
+            y,
+            z,
+            snbt_colorful_display(data, 0),
         )
     }
 
     fn get_print_scaled_success(&self, path: &NbtPath, scale: f64, value: i32) -> TextComponent {
-        TextComponent::translate_cross(
+        let [x, y, z] = self.position_components();
+        pumpkin_macros::translate_cross!(
             translation::java::COMMANDS_DATA_BLOCK_GET,
             translation::java::COMMANDS_DATA_BLOCK_GET,
-            [
-                TextComponent::text(path.as_str().to_string()),
-                TextComponent::text(format!("{}", self.pos.0.x)),
-                TextComponent::text(format!("{}", self.pos.0.y)),
-                TextComponent::text(format!("{}", self.pos.0.z)),
-                TextComponent::text(format!("{scale:.2}")),
-                TextComponent::text(value.to_string()),
-            ],
+            TextComponent::text(path.as_str().to_string()),
+            x,
+            y,
+            z,
+            TextComponent::text(format!("{scale:.2}")),
+            TextComponent::text(value.to_string()),
         )
     }
 }
@@ -1028,4 +1029,55 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
     data_cmd = data_cmd.then(modify_node);
 
     dispatcher.register(data_cmd);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::tests::TestWorld;
+
+    #[tokio::test]
+    async fn block_data_feedback_supplies_each_coordinate_and_the_styled_query_value() {
+        let fixture = TestWorld::new();
+        let accessor = BlockDataAccessor {
+            pos: BlockPos::new(-3, 181, 7),
+            world: fixture.world.clone(),
+        };
+        let value = NbtTag::String("Dinnerbone".into());
+        let query = accessor.get_print_success(&value).0.to_nbt_compound();
+        let modified = accessor.get_modified_success().0.to_nbt_compound();
+        let path = NbtPath::new("x".to_owned(), Vec::new(), Vec::new());
+        let scaled = accessor
+            .get_print_scaled_success(&path, 1.5, -5)
+            .0
+            .to_nbt_compound();
+        fixture.shutdown().await;
+
+        let coords = ["-3", "181", "7"].map(|s| NbtTag::String(s.into()));
+        assert_eq!(
+            query.get_string("translate"),
+            Some("commands.data.block.query")
+        );
+        let args = query.get_list("with").unwrap();
+        assert_eq!(args.len(), 4);
+        assert_eq!(args[..3], coords);
+        let NbtTag::Compound(value) = &args[3] else {
+            panic!("query value lost its SNBT styling");
+        };
+        assert_eq!(value.get_string("text"), Some("\"Dinnerbone\""));
+        assert_eq!(value.get_string("color"), Some("green"));
+        assert_eq!(
+            modified.get_string("translate"),
+            Some("commands.data.block.modified")
+        );
+        assert_eq!(modified.get_list("with").unwrap(), coords);
+        assert_eq!(
+            scaled.get_string("translate"),
+            Some("commands.data.block.get")
+        );
+        assert_eq!(
+            scaled.get_list("with").unwrap(),
+            ["x", "-3", "181", "7", "1.50", "-5"].map(|s| NbtTag::String(s.into()))
+        );
+    }
 }
