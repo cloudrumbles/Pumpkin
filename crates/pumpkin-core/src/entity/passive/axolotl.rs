@@ -3,13 +3,14 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
-use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::{damage::DamageType, effect::StatusEffect, entity::EntityType, potion::Effect};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_util::math::boundingbox::BoundingBox;
 use rand::RngExt;
 
 use crate::entity::{
@@ -80,6 +81,42 @@ pub struct AxolotlEntity {
     pub playing_dead: AtomicBool,
     pub from_bucket: AtomicBool,
     pub play_dead_ticks: AtomicI32,
+}
+
+fn support_attacker(
+    previous: i32,
+    next: Option<i32>,
+    dying: bool,
+    last_damage: impl FnOnce() -> Option<(DamageType, i32)>,
+) -> Option<i32> {
+    if next == Some(previous) || !dying {
+        return None;
+    }
+    let (_, attacker) = last_damage()?;
+    (attacker != 0).then_some(attacker)
+}
+
+fn in_support_range(body: BoundingBox, player: BoundingBox) -> bool {
+    body.expand_all(20.0).intersects(&player)
+}
+
+fn supporting_regeneration(current: Option<&Effect>) -> Option<Effect> {
+    let previous = match current {
+        Some(effect) if effect.amplifier == 0 && (0..2400).contains(&effect.duration) => {
+            effect.duration
+        }
+        Some(_) => return None,
+        None => 0,
+    };
+    Some(Effect {
+        effect_type: &StatusEffect::REGENERATION,
+        duration: (previous + 100).min(2400),
+        amplifier: 0,
+        ambient: false,
+        show_particles: true,
+        show_icon: true,
+        blend: false,
+    })
 }
 
 impl AxolotlEntity {
@@ -251,6 +288,47 @@ impl Mob for AxolotlEntity {
         &self.mob_entity
     }
 
+    fn apply_mob_target(&self, target: Option<Arc<dyn EntityBase>>) {
+        let next = target.as_ref().map(|entity| entity.get_entity().entity_id);
+        let previous = std::mem::replace(
+            &mut *self
+                .mob_entity
+                .target
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            target,
+        );
+        let Some(victim) = previous.as_deref().and_then(EntityBase::get_living_entity) else {
+            return;
+        };
+        let Some(attacker) =
+            support_attacker(victim.entity_id(), next, victim.is_dead_or_dying(), || {
+                victim.get_last_damage_source()
+            })
+        else {
+            return;
+        };
+        let entity = self.get_entity();
+        let Some(player) = entity.world.load().get_player_by_id(attacker) else {
+            return;
+        };
+        if !in_support_range(
+            entity.bounding_box.load(),
+            player.get_entity().bounding_box.load(),
+        ) {
+            return;
+        }
+        let living = &player.living_entity;
+        if let Some(effect) =
+            supporting_regeneration(living.get_effect(&StatusEffect::REGENERATION).as_ref())
+        {
+            living.add_effect_from(effect, Some(self));
+        }
+        if living.has_effect(&StatusEffect::MINING_FATIGUE) {
+            living.remove_effect(&StatusEffect::MINING_FATIGUE);
+        }
+    }
+
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         let play_dead_ticks = self.play_dead_ticks.load(Ordering::Relaxed);
         if play_dead_ticks > 0 {
@@ -308,5 +386,63 @@ impl Mob for AxolotlEntity {
         }
 
         self.animal_interact(player, item_stack)
+    }
+}
+
+#[cfg(test)]
+mod axolotl_support_tests {
+    use super::*;
+    use pumpkin_util::math::vector3::Vector3;
+
+    #[test]
+    fn axolotl_support_requires_a_dead_former_target_and_attributed_damage() {
+        let hit = || Some((DamageType::PLAYER_ATTACK, 17));
+        assert_eq!(support_attacker(4, None, true, hit), Some(17));
+        assert_eq!(support_attacker(4, Some(5), true, hit), Some(17));
+        assert_eq!(support_attacker(4, Some(4), true, hit), None);
+        assert_eq!(support_attacker(4, None, false, hit), None);
+        assert_eq!(support_attacker(4, None, true, || None), None);
+        assert_eq!(
+            support_attacker(4, None, true, || Some((DamageType::FALL, 0))),
+            None
+        );
+    }
+
+    #[test]
+    fn axolotl_support_uses_inflated_bounds_and_not_a_radius() {
+        let bounds = |x, y, z| {
+            BoundingBox::new(
+                Vector3::new(x, y, z),
+                Vector3::new(x + 1.0, y + 1.0, z + 1.0),
+            )
+        };
+        let body = bounds(0.0, 0.0, 0.0);
+        assert!(in_support_range(body, bounds(20.5, 20.5, 20.5)));
+        assert!(!in_support_range(body, bounds(21.0, 0.0, 0.0)));
+        assert!(!in_support_range(body, bounds(0.0, -21.0, 0.0)));
+        assert!(!in_support_range(body, bounds(0.0, 0.0, 21.0)));
+    }
+
+    #[test]
+    fn axolotl_support_extends_only_short_level_one_regeneration() {
+        let mut current = supporting_regeneration(None).unwrap();
+        assert_eq!(current.effect_type, &StatusEffect::REGENERATION);
+        assert_eq!((current.duration, current.amplifier), (100, 0));
+        for (ticks, expected) in [
+            (100, Some(200)),
+            (2399, Some(2400)),
+            (2400, None),
+            (3200, None),
+            (-1, None),
+        ] {
+            current.duration = ticks;
+            assert_eq!(
+                supporting_regeneration(Some(&current)).map(|effect| effect.duration),
+                expected
+            );
+        }
+        current.duration = 50;
+        current.amplifier = 1;
+        assert!(supporting_regeneration(Some(&current)).is_none());
     }
 }
