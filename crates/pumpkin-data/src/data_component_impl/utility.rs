@@ -461,8 +461,13 @@ pub struct BundleContentsImpl {
     pub items: Vec<crate::item_stack::ItemStack>,
 }
 impl PartialEq for BundleContentsImpl {
-    fn eq(&self, _other: &Self) -> bool {
-        false
+    fn eq(&self, other: &Self) -> bool {
+        self.items.len() == other.items.len()
+            && self
+                .items
+                .iter()
+                .zip(&other.items)
+                .all(|(left, right)| left.are_equal(right))
     }
 }
 impl Eq for BundleContentsImpl {}
@@ -964,4 +969,63 @@ impl DataComponentImpl for RecipesImpl {
         )
     }
     default_impl!(Recipes);
+}
+
+#[cfg(test)]
+mod bundle_equality {
+    use super::BundleContentsImpl;
+    use crate::data_component::DataComponent;
+    use crate::data_component_impl::UnbreakableImpl;
+    use crate::item::Item;
+    use crate::item_stack::ItemStack;
+
+    fn contents() -> BundleContentsImpl {
+        BundleContentsImpl {
+            items: vec![
+                ItemStack::new(2, &Item::DIAMOND),
+                ItemStack::new(3, &Item::LAPIS_LAZULI),
+            ],
+        }
+    }
+
+    #[test]
+    fn unchanged_held_bundle_matches_independent_menu_snapshots() {
+        let empty = BundleContentsImpl { items: vec![] };
+        assert_eq!(empty, empty.clone());
+        let mut held = ItemStack::new(1, &Item::BUNDLE);
+        held.set_data_component(contents());
+        let mut snapshot = ItemStack::new(1, &Item::BUNDLE);
+        snapshot.set_data_component(contents());
+        assert!(held.are_equal(&held));
+        assert!(held.are_equal(&snapshot));
+        assert!(snapshot.are_equal(&held.clone()));
+        held.get_data_component_mut::<BundleContentsImpl>()
+            .unwrap()
+            .items
+            .remove(0);
+        assert!(!held.are_equal(&snapshot));
+        assert!(held.are_equal(&held.clone()));
+    }
+
+    #[test]
+    fn order_counts_item_ids_and_component_patches_are_significant() {
+        let original = contents();
+        let mut changed = contents();
+        changed.items.swap(0, 1);
+        assert_ne!(original, changed);
+        changed.items.swap(0, 1);
+        changed.items[0].set_count(1);
+        assert_ne!(original, changed);
+        changed.items[0] = ItemStack::new(2, &Item::EMERALD);
+        assert_ne!(original, changed);
+        changed.items[0] = ItemStack::new(2, &Item::DIAMOND);
+        changed.items[0].set_data_component(UnbreakableImpl);
+        assert_ne!(original, changed);
+        changed.items[0].remove_data_component(DataComponent::Unbreakable);
+        assert_ne!(original, changed);
+        assert_eq!(changed, changed.clone());
+        let mut changed = contents();
+        changed.items.pop();
+        assert_ne!(changed, original);
+    }
 }

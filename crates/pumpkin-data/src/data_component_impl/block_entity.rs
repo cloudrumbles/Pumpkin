@@ -75,8 +75,24 @@ pub struct ContainerImpl {
     pub items: Vec<(u8, crate::item_stack::ItemStack)>,
 }
 impl PartialEq for ContainerImpl {
-    fn eq(&self, _other: &Self) -> bool {
-        false
+    fn eq(&self, other: &Self) -> bool {
+        if self.has_ordered_items() && other.has_ordered_items() {
+            return self.items.len() == other.items.len()
+                && self.items.iter().zip(&other.items).all(
+                    |((slot, stack), (other_slot, other_stack))| {
+                        slot == other_slot && stack.are_equal(other_stack)
+                    },
+                );
+        }
+
+        let left = self.slots();
+        let right = other.slots();
+        left.len() == right.len()
+            && left.iter().zip(right).all(|(a, b)| match (a, b) {
+                (Some(a), Some(b)) => a.are_equal(b),
+                (None, None) => true,
+                _ => false,
+            })
     }
 }
 impl Eq for ContainerImpl {}
@@ -86,6 +102,25 @@ impl std::fmt::Debug for ContainerImpl {
     }
 }
 impl ContainerImpl {
+    fn has_ordered_items(&self) -> bool {
+        self.items.is_sorted_by(|a, b| a.0 < b.0)
+            && self.items.iter().all(|(_, stack)| !stack.is_empty())
+    }
+
+    fn slots(&self) -> Vec<Option<&crate::item_stack::ItemStack>> {
+        let len = self
+            .items
+            .iter()
+            .map(|(slot, _)| usize::from(*slot) + 1)
+            .max()
+            .unwrap_or(0);
+        let mut slots = vec![None; len];
+        for (slot, stack) in &self.items {
+            slots[usize::from(*slot)] = (!stack.is_empty()).then_some(stack);
+        }
+        slots
+    }
+
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let mut items = Vec::new();
         if let NbtTag::List(l) = tag {
@@ -406,4 +441,70 @@ impl DataComponentImpl for SignTextBackImpl {
         )
     }
     default_impl!(SignTextBack);
+}
+
+#[cfg(test)]
+mod container_equality {
+    use super::ContainerImpl;
+    use crate::data_component_impl::{BundleContentsImpl, UnbreakableImpl};
+    use crate::item::Item;
+    use crate::item_stack::ItemStack;
+
+    #[test]
+    fn sparse_slots_compare_by_index_and_last_assignment() {
+        let empty = ContainerImpl { items: vec![] };
+        assert_eq!(empty, empty.clone());
+        let diamond = ItemStack::new(2, &Item::DIAMOND);
+        let lapis = ItemStack::new(3, &Item::LAPIS_LAZULI);
+        let original = ContainerImpl {
+            items: vec![(0, diamond.clone()), (255, lapis.clone())],
+        };
+        let mut reordered = ContainerImpl {
+            items: vec![(255, lapis), (0, diamond.clone())],
+        };
+        assert_eq!(original, reordered);
+        reordered.items.insert(0, (255, diamond.clone()));
+        assert_eq!(original, reordered);
+        reordered.items.push((255, diamond));
+        assert_ne!(original, reordered);
+        let mut moved = original.clone();
+        moved.items[1].0 = 254;
+        assert_ne!(original, moved);
+        moved.items.pop();
+        assert_ne!(original, moved);
+    }
+
+    #[test]
+    fn shulker_snapshots_track_nested_counts_and_component_changes() {
+        let mut bundle = ItemStack::new(1, &Item::BUNDLE);
+        bundle.set_data_component(BundleContentsImpl {
+            items: vec![ItemStack::new(3, &Item::DIAMOND)],
+        });
+        let mut shulker = ItemStack::new(1, &Item::SHULKER_BOX);
+        shulker.set_data_component(ContainerImpl {
+            items: vec![(5, bundle)],
+        });
+        let snapshot = shulker.clone();
+        assert!(shulker.are_equal(&snapshot));
+        let bundle = &mut shulker
+            .get_data_component_mut::<ContainerImpl>()
+            .unwrap()
+            .items[0]
+            .1;
+        let diamond = &mut bundle
+            .get_data_component_mut::<BundleContentsImpl>()
+            .unwrap()
+            .items[0];
+        diamond.set_count(2);
+        assert!(!shulker.are_equal(&snapshot));
+        let mut patched = snapshot.clone();
+        patched
+            .get_data_component_mut::<ContainerImpl>()
+            .unwrap()
+            .items[0]
+            .1
+            .set_data_component(UnbreakableImpl);
+        assert!(!patched.are_equal(&snapshot));
+        assert!(patched.are_equal(&patched.clone()));
+    }
 }
