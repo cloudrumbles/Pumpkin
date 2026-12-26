@@ -1014,13 +1014,23 @@ impl World {
         }
         self.level_info.store(Arc::new(new_info));
         if *rule == GameRule::AdvanceTime {
-            let level_time = self
-                .level_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            level_time.send_time(self);
+            if let Some(server) = self.server.upgrade() {
+                for world in server.worlds.load().iter() {
+                    world.sync_clock();
+                }
+            } else {
+                self.sync_clock();
+            }
         }
+    }
+
+    fn sync_clock(&self) {
+        let level_time = self
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        level_time.send_time(self);
     }
 
     pub fn add_synced_block_event(&self, pos: BlockPos, r#type: u8, data: u8) {
